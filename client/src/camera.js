@@ -37,7 +37,7 @@ export class ChaseCam {
     this.t += dt;
     const v = phys.vel;
     const sp = Math.hypot(v.x, v.z);
-    const p = phys.pos;
+    const p = phys.renderPos;
     const cam = this.cam;
     const target = sp > 2.5 ? Math.atan2(v.x, v.z) : phys.yaw;
     this.yaw = instant ? target : lerpAngle(this.yaw, target, 1 - Math.exp(-dt * (phys.grounded ? 3.2 : 1.6)));
@@ -92,14 +92,14 @@ export class ChaseCam {
     if (instant) this.look.copy(l);
     else this.look.lerp(l, 1 - Math.exp(-dt * 12));
     cam.position.copy(this.pos);
-    // shake: landings + rumble at speed
+    // shake: landing hits (decaying) + a gentle low-frequency rumble at
+    // speed. Kept well under the frame rate so it never reads as jitter.
     this.shake *= Math.exp(-dt * 5);
-    const rumble = phys.grounded ? clamp((sp - 12) / 25, 0, 1) * 0.012 : 0;
-    const s = this.shake * 0.12 + rumble;
-    if (s > 0.0005) {
-      cam.position.x += Math.sin(this.t * 53) * s;
-      cam.position.y += Math.sin(this.t * 61 + 1) * s;
-    }
+    const rumble = phys.grounded ? clamp((sp - 12) / 25, 0, 1) * 0.006 : 0;
+    const t = this.t;
+    const hit = this.shake * 0.1;
+    cam.position.x += (Math.sin(t * 23) * 0.6 + Math.sin(t * 9.7 + 2) * 0.4) * hit + Math.sin(t * 7.3) * rumble;
+    cam.position.y += (Math.sin(t * 27 + 1) * 0.6 + Math.sin(t * 11.3) * 0.4) * hit + Math.sin(t * 8.9 + 1) * rumble;
     cam.lookAt(this.look);
     const fov = 62 + clamp(sp - 10, 0, 26) * 0.45;
     cam.fov += (fov - cam.fov) * Math.min(1, dt * 3);

@@ -21,12 +21,14 @@ export async function loadAssets(onProgress) {
     if (!o.isMesh) return;
     const m = o.material;
     if (!VCOL.has(m.name)) m.vertexColors = false;
-    if (m.name === 'GrassBlade' || m.name === 'Needles' || m.name === 'Leaves') addWind(m, m.name === 'GrassBlade' ? 0.09 : 0.025);
+    if (m.name === 'GrassBlade' || m.name === 'Needles' || m.name === 'Leaves') addWind(m, m.name === 'GrassBlade' ? 0.09 : 0.0016);
   });
   for (const k of ['bike', 'rider']) {
     out[k].traverse((o) => {
       if (o.isMesh) {
-        o.castShadow = true;
+        // bolts, decals and small trim don't show up in a 2k shadow map
+        o.geometry.computeBoundingSphere();
+        o.castShadow = o.geometry.boundingSphere.radius > 0.09;
         o.receiveShadow = true;
       }
     });
@@ -89,54 +91,174 @@ export function proto(env, name) {
   return parts;
 }
 
-// Instanced props, chunked along the course so off-screen chunks are culled.
-export function buildProps(track, env, scene, opts = {}) {
+// Instanced props with distance LODs. The course is split into grid cells;
+// each frame the cells in view pick a detail level and their (pre-sorted)
+// instance matrices are copied into one InstancedMesh per type/part/LOD.
+// That keeps draw calls low and only near, full-detail props cast shadows.
+const CELL = 32;
+// [lod0 range, lod1 range, ...], last entry is the draw distance
+const RANGES = {
+  tree: [60, 220, 480, 900],
+  rock: [55, 380],
+  log: [55, 320],
+  grass: [115],
+  fern: [115],
+  stake: [300],
+};
+const KIND = (t) =>
+  t.startsWith('Pine') || t === 'Birch' ? 'tree' : t.startsWith('Rock') ? 'rock' : t === 'Log' || t === 'Stump' ? 'log' : t.startsWith('Grass') ? 'grass' : t === 'Fern' ? 'fern' : 'stake';
+const SHADOW_NEAR = 64; // the sun's shadow box is +-70 m around the rider
+
+export function buildProps(track, env, scene) {
   const group = new THREE.Group();
   group.name = 'props';
-  const CH = 240;
   const m4 = new THREE.Matrix4();
   const q = new THREE.Quaternion();
   const s = new THREE.Vector3();
   const p = new THREE.Vector3();
   const up = new THREE.Vector3(0, 1, 0);
-  const sets = [
-    [track.trees, true],
-    [track.rocks, true],
-    [track.logs, true],
-    [track.grass, false],
-    [track.ferns, false],
-    [track.stakes, true],
-  ];
-  const buckets = new Map();
-  for (const [list, shadow] of sets) {
-    for (const it of list) {
-      const u = it.x - track.trailX(it.z);
-      const lat = u < -45 ? 0 : u > 45 ? 2 : 1;
-      const key = `${it.type}|${Math.floor(it.z / CH)}|${lat}`;
-      let b = buckets.get(key);
-      if (!b) buckets.set(key, (b = { type: it.type, items: [], shadow }));
-      b.items.push(it);
-    }
+  const all = [...track.trees, ...track.rocks, ...track.logs, ...track.grass, ...track.ferns, ...track.stakes];
+
+  // cells
+  let minX = Infinity;
+  let minZ = Infinity;
+  for (const it of all) {
+    minX = Math.min(minX, it.x);
+    minZ = Math.min(minZ, it.z);
   }
-  for (const b of buckets.values()) {
-    const parts = proto(env, b.type);
-    for (const part of parts) {
-      const im = new THREE.InstancedMesh(part.geometry, part.material, b.items.length);
-      b.items.forEach((it, i) => {
+  const cellKey = (x, z) => `${Math.floor((x - minX) / CELL)},${Math.floor((z - minZ) / CELL)}`;
+  const cellMap = new Map();
+  const byType = new Map();
+  for (const it of all) {
+    const k = cellKey(it.x, it.z);
+    let c = cellMap.get(k);
+    if (!c) cellMap.set(k, (c = { center: new THREE.Vector3(), radius: 0, items: new Map(), n: 0, lo: Infinity, hi: -Infinity }));
+    c.center.x += it.x;
+    c.center.z += it.z;
+    c.n++;
+    c.lo = Math.min(c.lo, it.y);
+    c.hi = Math.max(c.hi, it.y + 18 * it.s);
+    if (!c.items.has(it.type)) c.items.set(it.type, []);
+    c.items.get(it.type).push(it);
+    byType.set(it.type, (byType.get(it.type) || 0) + 1);
+  }
+  const cells = [...cellMap.values()];
+  for (const c of cells) {
+    c.center.x /= c.n;
+    c.center.z /= c.n;
+    c.center.y = (c.lo + c.hi) / 2;
+    let r = 0;
+    for (const list of c.items.values()) for (const it of list) r = Math.max(r, Math.hypot(it.x - c.center.x, it.z - c.center.z) + 3 * it.s);
+    c.radius = Math.hypot(r, (c.hi - c.lo) / 2);
+  }
+
+  // per type: matrices sorted by cell, plus each cell's [start, count]
+  const types = [];
+  for (const [type, total] of byType) {
+    const kind = KIND(type);
+    const mats = new Float32Array(total * 16);
+    const ranges = new Map();
+    let n = 0;
+    cells.forEach((c, ci) => {
+      const list = c.items.get(type);
+      if (!list) return;
+      ranges.set(ci, [n, list.length]);
+      list.forEach((it, i) => {
         q.setFromAxisAngle(up, it.r);
         const sc = it.s;
-        s.set(sc, sc * (b.type.startsWith('Pine') ? 0.9 + ((i * 7919) % 100) / 450 : 1), sc);
-        p.set(it.x, it.y - (b.type.startsWith('Rock') ? 0.1 * sc : 0.02), it.z);
-        m4.compose(p, q, s);
-        im.setMatrixAt(i, m4);
+        s.set(sc, sc * (type.startsWith('Pine') ? 0.9 + (((n + i) * 7919) % 100) / 450 : 1), sc);
+        p.set(it.x, it.y - (type.startsWith('Rock') ? 0.1 * sc : 0.02), it.z);
+        m4.compose(p, q, s).toArray(mats, (n + i) * 16);
       });
-      im.castShadow = b.shadow && !opts.noShadows;
-      im.receiveShadow = true;
-      im.computeBoundingSphere();
-      im.matrixAutoUpdate = false;
-      group.add(im);
+      n += list.length;
+    });
+    const lods = [];
+    for (let l = 0; l < RANGES[kind].length; l++) {
+      const name = l === 0 ? type : `${type}_LOD${l}`;
+      if (!env.getObjectByName(name)) break;
+      const meshes = proto(env, name).map((part) => {
+        const im = new THREE.InstancedMesh(part.geometry, part.material, total);
+        im.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+        im.count = 0;
+        im.frustumCulled = false; // culled per cell below
+        im.castShadow = l === 0 && kind !== 'grass' && kind !== 'fern';
+        im.receiveShadow = true;
+        im.matrixAutoUpdate = false;
+        group.add(im);
+        return im;
+      });
+      lods.push(meshes);
+    }
+    types.push({ type, kind, mats, ranges, lods });
+  }
+
+  const frustum = new THREE.Frustum();
+  const pv = new THREE.Matrix4();
+  const sphere = new THREE.Sphere();
+  const lastSig = new Map();
+  // which LOD each cell uses this frame, per type kind (-1 = hidden)
+  const pick = new Int8Array(cells.length * 6);
+  const KINDS = ['tree', 'rock', 'log', 'grass', 'fern', 'stake'];
+
+  function update(camera, focus) {
+    pv.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
+    frustum.setFromProjectionMatrix(pv);
+    const cp = camera.position;
+    for (let ci = 0; ci < cells.length; ci++) {
+      const c = cells[ci];
+      sphere.center.copy(c.center);
+      sphere.radius = c.radius + 4;
+      const d = Math.max(0, cp.distanceTo(c.center) - c.radius);
+      const near = focus ? Math.max(0, Math.hypot(focus.x - c.center.x, focus.z - c.center.z) - c.radius) < SHADOW_NEAR : false;
+      const vis = near || frustum.intersectsSphere(sphere);
+      for (let k = 0; k < 6; k++) {
+        let lod = -1;
+        if (vis) {
+          const r = RANGES[KINDS[k]];
+          for (let l = 0; l < r.length; l++) {
+            if (d < r[l]) {
+              lod = l;
+              break;
+            }
+          }
+          if (near && lod > 0 && KINDS[k] !== 'grass' && KINDS[k] !== 'fern') lod = 0; // shadow casters
+        }
+        pick[ci * 6 + k] = lod;
+      }
+    }
+    for (const t of types) {
+      const k = KINDS.indexOf(t.kind);
+      const nL = t.lods.length;
+      // build each LOD's instance list from the cells that chose it
+      let sig = 7;
+      for (const ci of t.ranges.keys()) {
+        const lod = pick[ci * 6 + k];
+        if (lod >= 0) sig = Math.imul(sig ^ (ci * 4 + Math.min(lod, nL - 1) + 1), 2654435761) >>> 0;
+      }
+      if (lastSig.get(t.type) === sig) continue;
+      lastSig.set(t.type, sig);
+      const fill = new Array(nL).fill(0);
+      for (const [ci, [start, count]] of t.ranges) {
+        let lod = pick[ci * 6 + k];
+        if (lod < 0) continue;
+        if (lod >= nL) lod = nL - 1;
+        const src = t.mats.subarray(start * 16, (start + count) * 16);
+        for (const im of t.lods[lod]) im.instanceMatrix.array.set(src, fill[lod] * 16);
+        fill[lod] += count;
+      }
+      for (let l = 0; l < nL; l++) {
+        for (const im of t.lods[l]) {
+          im.count = fill[l];
+          im.visible = fill[l] > 0;
+          im.instanceMatrix.clearUpdateRanges();
+          im.instanceMatrix.addUpdateRange(0, fill[l] * 16);
+          im.instanceMatrix.needsUpdate = true;
+        }
+      }
     }
   }
+
+  group.userData.update = update;
   scene.add(group);
   return group;
 }

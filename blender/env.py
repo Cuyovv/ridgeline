@@ -475,6 +475,21 @@ def main(out):
     # line them up for previewing; the game ignores object positions
     for i, o in enumerate(items):
         o.location = (0, 0, 0)
+    # distance LODs: same silhouette, fewer triangles (the game swaps by range)
+    lods = {"PineA": (0.42, 0.24, 0.09), "PineB": (0.42, 0.24, 0.09), "PineC": (0.42, 0.24, 0.09),
+            "PineDead": (0.45, 0.2, 0.1), "Birch": (0.4, 0.22, 0.09), "RockA": (0.5,), "RockB": (0.5,),
+            "RockC": (0.5,), "Log": (0.45,), "Stump": (0.45,)}
+    for name, ratios in lods.items():
+        src = bpy.data.objects[name]
+        for i, ratio in enumerate(ratios, 1):
+            o = src.copy()
+            o.data = src.data.copy()
+            o.name = f"{name}_LOD{i}"
+            bpy.context.collection.objects.link(o)
+            mod = o.modifiers.new("lod", "DECIMATE")
+            mod.decimate_type = "COLLAPSE"
+            mod.ratio = ratio
+            mod.use_collapse_triangulate = True
     export(out)
     print("exported", len(items))
 

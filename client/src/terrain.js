@@ -196,30 +196,67 @@ export function buildTerrain(track, scene) {
       uv[k * 2] = pos[k * 3] * 0.22;
       uv[k * 2 + 1] = pos[k * 3 + 2] * 0.22;
     }
-    const idx = new Uint32Array((rows - 1) * (nc - 1) * 6);
-    let q = 0;
-    for (let r = 0; r < rows - 1; r++) {
-      for (let c = 0; c < nc - 1; c++) {
-        const i0 = r * nc + c;
-        const i1 = i0 + 1;
-        const i2 = i0 + nc;
-        const i3 = i2 + 1;
-        idx[q++] = i0; idx[q++] = i2; idx[q++] = i1;
-        idx[q++] = i1; idx[q++] = i2; idx[q++] = i3;
+    // distance LODs share the vertices and skip rows; the first and last
+    // rows are always kept so neighbouring chunks meet without cracks
+    const lods = [1, 4, 8].map((step) => {
+      const rowList = [];
+      for (let r = 0; r < rows - 1; r += step) rowList.push(r);
+      rowList.push(rows - 1);
+      const idx = new Uint32Array((rowList.length - 1) * (nc - 1) * 6);
+      let q = 0;
+      for (let k = 0; k < rowList.length - 1; k++) {
+        const ra = rowList[k];
+        const rb = rowList[k + 1];
+        for (let c = 0; c < nc - 1; c++) {
+          const i0 = ra * nc + c;
+          const i1 = i0 + 1;
+          const i2 = rb * nc + c;
+          const i3 = i2 + 1;
+          idx[q++] = i0; idx[q++] = i2; idx[q++] = i1;
+          idx[q++] = i1; idx[q++] = i2; idx[q++] = i3;
+        }
       }
+      return idx;
+    });
+    // one index buffer holding every LOD; a chunk switches by draw range
+    const all = new Uint32Array(lods.reduce((n, l) => n + l.length, 0));
+    const ranges = [];
+    let off = 0;
+    for (const l of lods) {
+      all.set(l, off);
+      ranges.push([off, l.length]);
+      off += l.length;
     }
     const g = new THREE.BufferGeometry();
     g.setAttribute('position', new THREE.BufferAttribute(pos, 3));
     g.setAttribute('normal', new THREE.BufferAttribute(nor, 3));
     g.setAttribute('color', new THREE.BufferAttribute(cl, 3));
     g.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
-    g.setIndex(new THREE.BufferAttribute(idx, 1));
+    g.setIndex(new THREE.BufferAttribute(all, 1));
+    g.setDrawRange(...ranges[0]);
     g.computeBoundingSphere();
     const m = new THREE.Mesh(g, mat);
+    m.userData.ranges = ranges;
+    m.userData.lod = 0;
+    // the chunk is long and thin: measure distance to its centre line
+    m.userData.z0 = pos[2];
+    m.userData.z1 = pos[(rows * nc - 1) * 3 + 2];
     m.receiveShadow = true;
     m.matrixAutoUpdate = false;
     group.add(m);
   }
+  // pick each chunk's LOD from its distance along the course
+  group.userData.update = (camPos) => {
+    for (const m of group.children) {
+      const u = m.userData;
+      const dz = Math.max(0, u.z0 - camPos.z, camPos.z - u.z1);
+      const lod = dz < 140 ? 0 : dz < 420 ? 1 : 2;
+      if (lod !== u.lod) {
+        u.lod = lod;
+        m.geometry.setDrawRange(...u.ranges[lod]);
+      }
+    }
+  };
   scene.add(group);
   return group;
 }

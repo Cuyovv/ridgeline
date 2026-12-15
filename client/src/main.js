@@ -21,7 +21,7 @@ const ROOM = (params.get('room') || 'public').toLowerCase().replace(/[^a-z0-9_-]
 
 const canvas = document.getElementById('gl');
 const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
-renderer.setPixelRatio(Math.min(devicePixelRatio, 1.75));
+renderer.setPixelRatio(Math.min(devicePixelRatio, 1.5));
 renderer.setSize(innerWidth, innerHeight);
 renderer.shadowMap.enabled = true;
 renderer.shadowMap.type = THREE.PCFShadowMap;
@@ -66,6 +66,48 @@ const me = {
   number: store.get('num', Math.floor(Math.random() * 98 + 2)),
   kit: store.get('kit', Math.floor(Math.random() * KITS.length)),
 };
+
+// Resolution follows the frame rate: on slower GPUs the render scale eases
+// down (never below 80% of the screen's CSS pixels) instead of stuttering,
+// and creeps back up when there's headroom. The level found is remembered.
+const res = {
+  max: Math.min(devicePixelRatio, 1.5),
+  min: Math.min(devicePixelRatio, 1) * 0.8,
+  scale: 0,
+  t: 0,
+  frames: 0,
+  ms: 0,
+  good: 0,
+  ceiling: Infinity,
+  ceilingT: 0,
+};
+res.scale = Math.max(res.min, Math.min(res.max, store.get('res', res.max)));
+renderer.setPixelRatio(res.scale);
+function adaptResolution(rawDt, active) {
+  if (!active || rawDt > 0.25) return; // tab switches and loading hitches don't count
+  res.frames++;
+  res.ms += rawDt * 1000;
+  res.t += rawDt;
+  if (res.ceilingT > 0 && (res.ceilingT -= rawDt) <= 0) res.ceiling = Infinity;
+  if (res.t < 1.2) return;
+  const avg = res.ms / res.frames;
+  res.t = res.ms = res.frames = 0;
+  let next = res.scale;
+  if (avg > 19.5) {
+    next = Math.max(res.min, res.scale * (avg > 28 ? 0.82 : 0.9));
+    res.ceiling = res.scale;
+    res.ceilingT = 30;
+    res.good = 0;
+  } else if (avg < 17.4 && ++res.good >= 5) {
+    next = Math.min(res.max, res.scale * 1.08, res.ceiling * 0.999);
+    res.good = 0;
+  }
+  if (Math.abs(next - res.scale) > 0.01) {
+    res.scale = next;
+    renderer.setPixelRatio(next);
+    store.set('res', Math.round(next * 100) / 100);
+  }
+}
 
 // ------------------------------------------------------------------ state
 let assets;
@@ -259,8 +301,10 @@ function handleEvents() {
   for (const e of phys.events) {
     if (e.type === 'land') {
       const tricks = score.land(e);
-      cam.kick(e.impact * 0.9);
-      audio.thud(0.4 + e.impact);
+      // little skips over bumps shouldn't rattle the camera
+      const hop = e.air < 0.3;
+      cam.kick(e.impact * (hop ? 0.25 : 0.9));
+      if (!hop || e.impact > 0.3) audio.thud(0.4 + e.impact);
       if (e.impact > 0.25) dust.burst(phys.pos, 14 + Math.round(e.impact * 20), 2 + e.impact * 3);
       const big = tricks.find(([n, p]) => p >= 650);
       if (big) net.send({ t: 'event', text: `landed a ${big[0].toLowerCase()}` });
@@ -564,25 +608,6 @@ addEventListener('keydown', (e) => {
   }
 });
 
-// hide prop chunks past the fog; frustum culling handles the rest
-let cullT = 0;
-const _c = new THREE.Vector3();
-function cullProps(dt) {
-  cullT -= dt;
-  if (cullT > 0) return;
-  cullT = 0.25;
-  const props = world[3];
-  if (!props) return;
-  for (const m of props.children) {
-    const bs = m.boundingSphere;
-    if (!bs) continue;
-    _c.copy(bs.center);
-    const d = _c.distanceTo(camera.position) - bs.radius;
-    const isSmall = m.geometry.boundingSphere.radius < 1.2;
-    m.visible = d < (isSmall ? 140 : 760);
-  }
-}
-
 // ------------------------------------------------------------------ loop
 const clock = new THREE.Timer();
 let menuT = 0;
@@ -592,7 +617,9 @@ let acc = 0;
 function frame() {
   requestAnimationFrame(frame);
   clock.update();
-  const dt = Math.min(clock.getDelta(), 0.05);
+  const rawDt = clock.getDelta();
+  const dt = Math.min(rawDt, 0.1);
+  adaptResolution(rawDt, mode === 'ride' || mode === 'menu');
   wind.value += dt;
   if (!track) return renderer.render(scene, camera);
 
@@ -602,11 +629,13 @@ function frame() {
 
   if (riding) {
     acc += dt;
-    while (acc >= STEP) {
+    let steps = 0;
+    while (acc >= STEP && steps++ < 12) {
       acc -= STEP;
       const controls = mode === 'ride' && !run.finished ? inp : { throttle: false, brake: run.finished, steer: 0, pitch: 0, whip: 0, hop: false };
       phys.step(STEP, controls);
     }
+    acc = Math.min(acc, STEP);
     handleEvents();
     if (run.started && !run.finished) run.t += dt;
     checkGates();
@@ -625,9 +654,10 @@ function frame() {
   }
 
   // local bike visual
+  phys.interpolate(riding ? acc / STEP : 1);
   if (!view.tumble) {
-    view.root.position.copy(phys.pos);
-    view.root.quaternion.copy(phys.quat);
+    view.root.position.copy(phys.renderPos);
+    view.root.quaternion.copy(phys.renderQuat);
     view.update(dt, phys.anim());
   } else view.update(dt);
 
@@ -644,7 +674,9 @@ function frame() {
     camera.updateProjectionMatrix();
   } else cam.update(dt, phys, view);
 
-  cullProps(dt);
+  camera.updateMatrixWorld();
+  world[3]?.userData.update(camera, phys.pos);
+  world[0]?.userData.update(camera.position);
   dust.trail(riding ? dt : 0, phys);
   dust.update(dt);
   followSun(sun, phys.pos);
@@ -701,7 +733,7 @@ async function boot() {
   ui.show('menu');
   ui.el.btnRide.disabled = false;
   if (params.has('debug')) {
-    window.__rl = { phys: () => phys, track: () => track, view: () => view, camera, cam: () => cam, run, score, remotes, setMode: (m) => (mode = m) };
+    window.__rl = { renderer, scene, phys: () => phys, track: () => track, view: () => view, camera, cam: () => cam, run, score, remotes, setMode: (m) => (mode = m) };
   }
   frame();
 }
