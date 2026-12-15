@@ -125,3 +125,74 @@ export class Dust {
     g.attributes.color.needsUpdate = true;
   }
 }
+
+// Soft contact shadow under a bike, used when real shadow maps are off
+// (lowest graphics tier). Fades and spreads with height above the ground.
+let blobTex = null;
+function blobTexture() {
+  if (blobTex) return blobTex;
+  // soft radial falloff, built as raw pixels
+  const N = 64;
+  const data = new Uint8Array(N * N * 4);
+  for (let y = 0; y < N; y++) {
+    for (let x = 0; x < N; x++) {
+      const d = Math.hypot((x + 0.5) / N - 0.5, (y + 0.5) / N - 0.5) * 2;
+      const a = Math.max(0, 1 - d * d) ** 1.8 * 0.85;
+      // alphaMap is read from the green channel
+      const v = Math.round(a * 255);
+      const i = (y * N + x) * 4;
+      data[i] = data[i + 1] = data[i + 2] = v;
+      data[i + 3] = 255;
+    }
+  }
+  blobTex = new THREE.DataTexture(data, N, N);
+  blobTex.magFilter = THREE.LinearFilter;
+  blobTex.minFilter = THREE.LinearMipmapLinearFilter;
+  blobTex.generateMipmaps = true;
+  blobTex.needsUpdate = true;
+  return blobTex;
+}
+
+const _up = new THREE.Vector3(0, 1, 0);
+const _nrm = new THREE.Vector3();
+export class ContactShadow {
+  constructor(scene) {
+    const mat = new THREE.MeshBasicMaterial({
+      color: 0x000000,
+      alphaMap: blobTexture(),
+      transparent: true,
+      depthWrite: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -4,
+      polygonOffsetUnits: -4,
+    });
+    this.mesh = new THREE.Mesh(new THREE.PlaneGeometry(1, 1).rotateX(-Math.PI / 2), mat);
+    this.mesh.renderOrder = 1;
+    this.mesh.visible = false;
+    scene.add(this.mesh);
+  }
+
+  update(root, track, enabled) {
+    const m = this.mesh;
+    m.visible = enabled && root.visible;
+    if (!m.visible) return;
+    const p = root.position;
+    const h = track.groundAt(p.x, p.z);
+    const above = Math.max(0, p.y - h);
+    m.position.set(p.x, h + 0.04, p.z);
+    track.normalAt(p.x, p.z, _nrm);
+    m.quaternion.setFromUnitVectors(_up, _nrm);
+    // long axis along the bike
+    const yaw = Math.atan2(2 * (root.quaternion.w * root.quaternion.y + root.quaternion.x * root.quaternion.z), 1 - 2 * (root.quaternion.y ** 2 + root.quaternion.x ** 2));
+    m.rotateY(yaw);
+    const spread = 1 + above * 0.25;
+    m.scale.set(1.25 * spread, 1, 2.5 * spread);
+    m.material.opacity = Math.max(0, 1 - above / 5);
+  }
+
+  dispose() {
+    this.mesh.removeFromParent();
+    this.mesh.geometry.dispose();
+    this.mesh.material.dispose();
+  }
+}

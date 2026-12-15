@@ -152,6 +152,18 @@ export class Track {
     return h;
   }
 
+  // true just before and over a built jump's lip: those should launch the
+  // bike, whereas everywhere else the suspension absorbs small kicks
+  isLip(z) {
+    for (const f of this.features) {
+      const lip = f.type === 'table' ? 8 : f.type === 'double' ? 7 : f.type === 'drop' ? 32 : -1;
+      if (lip < 0) continue;
+      const s = z - f.z0 - lip;
+      if (s > -3 && s < 2) return true;
+    }
+    return false;
+  }
+
   // height of the groomed trail surface (no blend), used for ramps
   trailHeight(x, z) {
     const dx = this.trailDX(z);

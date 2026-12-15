@@ -204,7 +204,7 @@ export class UI {
     for (const id of ['loading', 'loadBar', 'loadMsg', 'menu', 'hud', 'pause', 'finish', 'trackName', 'trackNo', 'stLen', 'stDrop', 'stFeat', 'stGates',
       'topo', 'inName', 'inNum', 'kits', 'kitName', 'btnRide', 'netDot', 'roomLabel', 'btnReroll', 'btnInvite', 'boardList', 'riderList', 'onlineCount',
       'hTime', 'hSplit', 'hCp', 'hProfile', 'hRep', 'hSpeed', 'hTicks', 'hChain', 'hChainPts', 'hMult', 'hTricks', 'hChainBar', 'hFeed', 'hChat', 'chatIn',
-      'bail', 'bailReason', 'banner', 'pauseTrack', 'camName', 'soundName', 'fTrack', 'fTime', 'fNote', 'fSplits', 'fRep', 'fPos', 'fBails', 'btnAgain', 'btnFinMenu', 'mastRoom']) {
+      'bail', 'bailReason', 'banner', 'pauseTrack', 'camName', 'soundName', 'gfxName', 'fTrack', 'fTime', 'fNote', 'fSplits', 'fRep', 'fPos', 'fBails', 'btnAgain', 'btnFinMenu', 'mastRoom']) {
       this.el[id] = $(id);
     }
     const t = this.el.hTicks;

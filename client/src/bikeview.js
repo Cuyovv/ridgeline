@@ -212,18 +212,20 @@ export class BikeView {
     this.frontWheel.rotation.x = this.spinF;
     this.rearWheel.rotation.x = this.spinR;
     this.steerNode.quaternion.setFromAxisAngle(STEER_AXIS, -a.steer * 1.4);
-    const cf = clamp(a.compF, 0, 1) * 0.16;
-    const cr = clamp(a.compR, 0, 1) * 0.16;
+    // suspension travel comes from the physics' sprung chassis: the wheels
+    // track the dirt, negative values hang the wheel out (air, dips)
+    const cf = (clamp(a.compF, -0.35, 1) * 0.15) / 0.89; // along the raked fork
+    const cr = clamp(a.compR, -0.35, 1) * 0.15;
     this.forkLower.position.copy(this.forkRest).addScaledVector(STEER_AXIS, cf);
-    this.swingarm.rotation.x = cr / 0.62;
-    this.body.position.y = -(cf + cr) * 0.35;
+    this.swingarm.rotation.x = cr / 0.605;
+    this.body.position.y = 0;
 
     // rider body targets (bike-local space)
     const P = this.pose;
     const k = Math.min(1, dt * 7);
     const foreT = a.airborne ? clamp(-a.pitchRate * 0.025, -0.12, 0.1) : (a.throttle * 0.06 - a.brake * 0.13);
     P.fore += (foreT - P.fore) * k;
-    const crouchT = Math.max(a.preload * 0.22, (a.compF + a.compR) * 0.12) + (a.airborne ? 0.04 : 0);
+    const crouchT = Math.max(a.preload * 0.22, Math.max(0, a.compF + a.compR) * 0.12) + (a.airborne ? 0.04 : 0);
     P.crouch += (crouchT - P.crouch) * Math.min(1, dt * 12);
     P.side += (-a.steer * 0.12 - P.side) * k;
     const sup = clamp(a.superman || 0, 0, 1);

@@ -243,11 +243,13 @@ export function buildTerrain(track, scene) {
     group.add(m);
   }
   // pick each chunk's LOD from its distance along the course
+  group.userData.range = 1;
   group.userData.update = (camPos) => {
+    const rs = group.userData.range;
     for (const m of group.children) {
       const u = m.userData;
       const dz = Math.max(0, u.z0 - camPos.z, camPos.z - u.z1);
-      const lod = dz < 140 ? 0 : dz < 420 ? 1 : 2;
+      const lod = dz < 140 * rs ? 0 : dz < 420 * rs ? 1 : 2;
       if (lod !== u.lod) {
         u.lod = lod;
         m.geometry.setDrawRange(...u.ranges[lod]);

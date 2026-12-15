@@ -237,7 +237,22 @@ const RANGES = {
 };
 const KIND = (t) =>
   t.startsWith('Pine') || t === 'Birch' ? 'tree' : t.startsWith('Rock') ? 'rock' : t === 'Log' || t === 'Stump' ? 'log' : t.startsWith('Grass') ? 'grass' : t === 'Fern' ? 'fern' : 'stake';
-const SHADOW_NEAR = 64; // the sun's shadow box is +-70 m around the rider
+// live ranges, scaled by the graphics tier (see quality.js)
+const quality = { range: 1, grass: 115, fog: 900, shadowNear: 64, shadows: true };
+const live = {};
+function rebuildRanges() {
+  for (const [k, r] of Object.entries(RANGES)) {
+    live[k] = r.map((d) => d * quality.range);
+    if (k === 'grass' || k === 'fern') live[k] = [quality.grass];
+    // the last tree band reaches into the fog so the forest never pops out
+    if (k === 'tree') live[k][live[k].length - 1] = quality.fog * 0.97;
+  }
+}
+rebuildRanges();
+export function setPropQuality(q) {
+  Object.assign(quality, q);
+  rebuildRanges();
+}
 
 export function buildProps(track, env, scene) {
   const group = new THREE.Group();
@@ -339,12 +354,12 @@ export function buildProps(track, env, scene) {
       sphere.center.copy(c.center);
       sphere.radius = c.radius + 4;
       const d = Math.max(0, cp.distanceTo(c.center) - c.radius);
-      const near = focus ? Math.max(0, Math.hypot(focus.x - c.center.x, focus.z - c.center.z) - c.radius) < SHADOW_NEAR : false;
+      const near = quality.shadows && focus ? Math.max(0, Math.hypot(focus.x - c.center.x, focus.z - c.center.z) - c.radius) < quality.shadowNear : false;
       const vis = near || frustum.intersectsSphere(sphere);
       for (let k = 0; k < 6; k++) {
         let lod = -1;
         if (vis) {
-          const r = RANGES[KINDS[k]];
+          const r = live[KINDS[k]];
           for (let l = 0; l < r.length; l++) {
             if (d < r[l]) {
               lod = l;

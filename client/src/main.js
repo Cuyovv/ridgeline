@@ -2,12 +2,13 @@ import './style.css';
 import * as THREE from 'three';
 import { Track } from './track.js';
 import { buildTerrain, buildBackdrop, buildTape } from './terrain.js';
-import { loadAssets, buildProps, buildStructures, wind } from './assets.js';
+import { loadAssets, buildProps, buildStructures, wind, setPropQuality } from './assets.js';
+import { TIERS, guessTier } from './quality.js';
 import { BikeView, KITS } from './bikeview.js';
 import { BikePhysics } from './physics.js';
 import { ChaseCam, CAM_MODES } from './camera.js';
 import { buildSky, followSun, HAZE } from './sky.js';
-import { Dust } from './fx.js';
+import { Dust, ContactShadow } from './fx.js';
 import { EngineAudio } from './audio.js';
 import { Input } from './input.js';
 import { Net } from './net.js';
@@ -19,8 +20,34 @@ const ui = new UI();
 const params = new URLSearchParams(location.search);
 const ROOM = (params.get('room') || 'public').toLowerCase().replace(/[^a-z0-9_-]/g, '').slice(0, 24) || 'public';
 
+const store = {
+  get: (k, d) => {
+    try {
+      const v = localStorage.getItem(`rl:${k}`);
+      return v == null ? d : JSON.parse(v);
+    } catch {
+      return d;
+    }
+  },
+  set: (k, v) => {
+    try {
+      localStorage.setItem(`rl:${k}`, JSON.stringify(v));
+    } catch {}
+  },
+};
+
+// graphics tier: 'auto' (measured) or a fixed index into TIERS
+const gfx = { mode: store.get('gfx', 'auto'), tier: 3, gpu: '' };
+{
+  const g = guessTier();
+  gfx.gpu = g.gpu;
+  gfx.tier = gfx.mode === 'auto' ? store.get('gfxAuto', g.tier) : gfx.mode;
+  gfx.tier = Math.max(0, Math.min(TIERS.length - 1, gfx.tier | 0));
+}
+
 const canvas = document.getElementById('gl');
-const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
+// MSAA is fixed when the context is made, so it follows the tier at load
+const renderer = new THREE.WebGLRenderer({ canvas, antialias: TIERS[gfx.tier].msaa, powerPreference: 'high-performance' });
 renderer.setPixelRatio(Math.min(devicePixelRatio, 1.5));
 renderer.setSize(innerWidth, innerHeight);
 renderer.shadowMap.enabled = true;
@@ -45,21 +72,6 @@ addEventListener('resize', () => {
   dust.setViewport(innerHeight);
 });
 
-const store = {
-  get: (k, d) => {
-    try {
-      const v = localStorage.getItem(`rl:${k}`);
-      return v == null ? d : JSON.parse(v);
-    } catch {
-      return d;
-    }
-  },
-  set: (k, v) => {
-    try {
-      localStorage.setItem(`rl:${k}`, JSON.stringify(v));
-    } catch {}
-  },
-};
 
 const me = {
   name: store.get('name', `Rider ${Math.floor(Math.random() * 90 + 10)}`),
@@ -71,8 +83,9 @@ const me = {
 // down (never below 80% of the screen's CSS pixels) instead of stuttering,
 // and creeps back up when there's headroom. The level found is remembered.
 const res = {
-  max: Math.min(devicePixelRatio, 1.5),
-  min: Math.min(devicePixelRatio, 1) * 0.8,
+  max: Math.min(devicePixelRatio, TIERS[gfx.tier].resMax),
+  min: Math.min(devicePixelRatio, 1) * TIERS[gfx.tier].resMin,
+  slow: 0, // consecutive slow windows at the lowest scale
   scale: 0,
   t: 0,
   frames: 0,
@@ -94,7 +107,7 @@ function updateFps(rawDt) {
   fps.worst = Math.max(fps.worst, rawDt);
   if (fps.t < 0.5) return;
   if (!fps.el.hidden) {
-    fps.el.textContent = `${Math.round(fps.n / fps.t)} fps · worst ${Math.round(fps.worst * 1000)} ms · ${Math.round(res.scale * 100)}% res`;
+    fps.el.textContent = `${Math.round(fps.n / fps.t)} fps · worst ${Math.round(fps.worst * 1000)} ms · ${Math.round(res.scale * 100)}% res · ${TIERS[gfx.tier].name}`;
   }
   fps.t = fps.n = fps.worst = 0;
 }
@@ -110,11 +123,20 @@ function adaptResolution(rawDt, active) {
   res.t = res.ms = res.frames = 0;
   let next = res.scale;
   if (avg > 19.5) {
+    // already at this tier's lowest scale: in Auto, drop a graphics tier
+    if (res.scale <= res.min + 0.01 && gfx.mode === 'auto' && gfx.tier > 0) {
+      if (++res.slow >= 2) {
+        res.slow = 0;
+        applyTier(gfx.tier - 1);
+        store.set('gfxAuto', gfx.tier);
+      }
+      return;
+    }
     next = Math.max(res.min, res.scale * (avg > 28 ? 0.82 : 0.9));
     res.ceiling = res.scale;
     res.ceilingT = 30;
     res.good = 0;
-  } else if (avg < 17.4 && ++res.good >= 5) {
+  } else if (avg < 17.4 && (res.slow = 0, ++res.good >= 5)) {
     next = Math.min(res.max, res.scale * 1.08, res.ceiling * 0.999);
     res.good = 0;
   }
@@ -123,6 +145,40 @@ function adaptResolution(rawDt, active) {
     renderer.setPixelRatio(next);
     store.set('res', Math.round(next * 100) / 100);
   }
+}
+
+// Apply a graphics tier live (MSAA alone waits for the next page load).
+const contactShadows = new Map(); // view -> ContactShadow, used without shadow maps
+function applyTier(t) {
+  gfx.tier = Math.max(0, Math.min(TIERS.length - 1, t));
+  const T = TIERS[gfx.tier];
+  res.max = Math.min(devicePixelRatio, T.resMax);
+  res.min = Math.min(devicePixelRatio, 1) * T.resMin;
+  res.ceiling = Infinity;
+  const scale = Math.max(res.min, Math.min(res.max, res.scale));
+  if (scale !== res.scale) {
+    res.scale = scale;
+    renderer.setPixelRatio(scale);
+  }
+  if (renderer.shadowMap.enabled !== T.shadows) {
+    renderer.shadowMap.enabled = T.shadows;
+    scene.traverse((o) => {
+      if (o.material) for (const m of [].concat(o.material)) m.needsUpdate = true;
+    });
+  }
+  sun.castShadow = T.shadows;
+  if (sun.shadow.mapSize.x !== T.shadowSize) {
+    sun.shadow.mapSize.set(T.shadowSize, T.shadowSize);
+    sun.shadow.map?.dispose();
+    sun.shadow.map = null;
+  }
+  const S = T.shadowBox;
+  Object.assign(sun.shadow.camera, { left: -S, right: S, top: S, bottom: -S });
+  sun.shadow.camera.updateProjectionMatrix();
+  scene.fog.far = T.fog;
+  setPropQuality({ range: T.range, grass: T.grass, fog: T.fog, shadowNear: S - 6, shadows: T.shadows });
+  if (world[0]) world[0].userData.range = T.range;
+  if (ui.el.gfxName) ui.el.gfxName.textContent = gfx.mode === 'auto' ? `Auto · ${T.name}` : T.name;
 }
 
 // ------------------------------------------------------------------ state
@@ -170,6 +226,8 @@ const net = new Net(ROOM, {
   leave(m) {
     const r = remotes.get(m.id);
     if (r) {
+      contactShadows.get(r.view)?.dispose();
+      contactShadows.delete(r.view);
       r.view.dispose();
       remotes.delete(m.id);
       refreshRiders();
@@ -177,10 +235,21 @@ const net = new Net(ROOM, {
   },
   snap(m) {
     const now = performance.now();
-    for (const [id, p, q, a, r, z] of m.s) {
+    for (const [id, p, q, a, r, z, ts] of m.s) {
       const rem = remotes.get(id);
       if (!rem) continue;
-      rem.buf.push({ t: now, p, q, a, r, z });
+      // Place each state on the sender's own clock: packets arrive bunched
+      // and uneven, but they were recorded at a steady rate. The offset is
+      // the quickest delivery seen, relaxed slowly in case latency grows.
+      let t = now;
+      if (ts) {
+        const last = rem.buf[rem.buf.length - 1];
+        if (last && last.ts >= ts) continue; // duplicate or out of order
+        const off = now - ts;
+        rem.off = rem.off === undefined ? off : Math.min(off, rem.off + 0.4);
+        t = ts + rem.off;
+      }
+      rem.buf.push({ t, ts, p, q, a, r, z });
       if (rem.buf.length > 30) rem.buf.shift();
     }
   },
@@ -264,6 +333,7 @@ function setSeed(s) {
     buildProps(track, assets.env, scene),
     buildStructures(track, assets.env, scene),
   ];
+  world[0].userData.range = TIERS[gfx.tier].range;
   phys = new BikePhysics(track);
   cam = new ChaseCam(camera, track);
   for (const r of remotes.values()) r.view.ground = (x, z) => track.groundAt(x, z);
@@ -414,7 +484,7 @@ function finishRun() {
 const _q1 = new THREE.Quaternion();
 const _q2 = new THREE.Quaternion();
 function updateRemotes(dt) {
-  const renderT = performance.now() - 130;
+  const renderT = performance.now() - 110;
   for (const r of remotes.values()) {
     const b = r.buf;
     if (!b.length) continue;
@@ -445,8 +515,8 @@ function updateRemotes(dt) {
 
 function sendState(dt) {
   sendAcc += dt;
-  if (sendAcc < 1 / 15 || !net.online) return;
-  sendAcc = 0;
+  if (sendAcc < 1 / 20 || !net.online) return;
+  sendAcc = Math.min(sendAcc - 1 / 20, 1 / 20);
   const root = view.root;
   const a = phys.anim();
   const tr = view.tumbleRider();
@@ -457,6 +527,7 @@ function sendState(dt) {
     a: [a.steer, a.compF, a.compR, a.throttle, a.brake, a.preload, a.superman, a.airborne ? 1 : 0, a.pitchRate, a.speed].map((x) => +x.toFixed(2)),
     r: tr ? [...tr.position.toArray(), ...tr.quaternion.toArray()].map((x) => +x.toFixed(2)) : null,
     z: +phys.pos.z.toFixed(1),
+    ts: Math.round(performance.now()),
   });
 }
 
@@ -567,6 +638,15 @@ function pauseAction(act) {
       audio.setEnabled(soundOn);
       ui.el.soundName.textContent = soundOn ? 'On' : 'Off';
       break;
+    case 'graphics': {
+      // Auto -> High -> Medium -> Low -> Very low -> Auto
+      if (gfx.mode === 'auto') gfx.mode = TIERS.length - 1;
+      else if (gfx.mode === 0) gfx.mode = 'auto';
+      else gfx.mode -= 1;
+      store.set('gfx', gfx.mode);
+      applyTier(gfx.mode === 'auto' ? store.get('gfxAuto', guessTier().tier) : gfx.mode);
+      break;
+    }
     case 'menu':
       toMenu();
       break;
@@ -608,6 +688,7 @@ addEventListener('keydown', (e) => {
     else if (e.code === 'KeyT') restartRun();
     else if (e.code === 'KeyC') pauseAction('camera');
     else if (e.code === 'KeyM') pauseAction('sound');
+    else if (e.code === 'KeyG') pauseAction('graphics');
     else if (e.code === 'Enter') {
       e.preventDefault();
       ui.el.chatIn.hidden = false;
@@ -620,6 +701,7 @@ addEventListener('keydown', (e) => {
     else if (e.code === 'KeyR') pauseAction('reset');
     else if (e.code === 'KeyT') pauseAction('restart');
     else if (e.code === 'KeyC') pauseAction('camera');
+    else if (e.code === 'KeyG') pauseAction('graphics');
     else if (e.code === 'KeyM') pauseAction('sound');
   } else if (mode === 'menu' && e.code === 'Enter' && !ui.el.btnRide.disabled) startRiding();
   else if (mode === 'finished' && e.code === 'Enter') {
@@ -701,6 +783,15 @@ function frame() {
   dust.trail(riding ? dt : 0, phys);
   dust.update(dt);
   followSun(sun, phys.pos);
+  // soft contact shadows stand in when shadow maps are off
+  const blobs = !TIERS[gfx.tier].shadows;
+  if (blobs || contactShadows.size) {
+    for (const v of [view, ...[...remotes.values()].map((r) => r.view)]) {
+      let cs = contactShadows.get(v);
+      if (!cs) contactShadows.set(v, (cs = new ContactShadow(scene)));
+      cs.update(v.root, track, blobs && !v.tumble);
+    }
+  }
   audio.update(dt, phys, mode === 'ride');
 
   if (riding || mode === 'paused') {
@@ -747,6 +838,7 @@ async function boot() {
   }
   view.ground = (x, z) => track.groundAt(x, z);
   for (const r of remotes.values()) r.view.ground = view.ground;
+  applyTier(gfx.tier);
   ui.loading(1, 'Ready');
   ui.setBoard(board, me.name);
   refreshRiders();
@@ -754,7 +846,7 @@ async function boot() {
   ui.show('menu');
   ui.el.btnRide.disabled = false;
   if (params.has('debug')) {
-    window.__rl = { renderer, scene, wind, phys: () => phys, track: () => track, view: () => view, camera, cam: () => cam, run, score, remotes, setMode: (m) => (mode = m) };
+    window.__rl = { renderer, scene, wind, gfx, applyTier, res, phys: () => phys, track: () => track, view: () => view, camera, cam: () => cam, run, score, remotes, setMode: (m) => (mode = m) };
   }
   frame();
 }

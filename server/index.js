@@ -191,6 +191,7 @@ wss.on('connection', (ws, req) => {
           a: Array.isArray(m.a) ? m.a.slice(0, 10).map((v) => (isNum(v) ? Math.round(v * 100) / 100 : 0)) : [],
           r: Array.isArray(m.r) && m.r.length === 7 && m.r.every(isNum) ? m.r.map((v) => Math.round(v * 100) / 100) : null,
           z: isNum(m.z) ? m.z : 0,
+          ts: isNum(m.ts) ? Math.round(m.ts) : 0, // sender's clock, for smooth playback
         };
         p.dirty = true;
         break;
@@ -250,7 +251,7 @@ setInterval(() => {
     for (const p of room.players.values()) {
       p.msgCount = tickCount % TICK_HZ === 0 ? 0 : p.msgCount;
       if (p.state && p.dirty) {
-        snap.push([p.id, p.state.p, p.state.q, p.state.a, p.state.r, p.state.z]);
+        snap.push([p.id, p.state.p, p.state.q, p.state.a, p.state.r, p.state.z, p.state.ts]);
         p.dirty = false;
       }
     }

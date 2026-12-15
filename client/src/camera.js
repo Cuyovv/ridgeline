@@ -86,7 +86,9 @@ export class ChaseCam {
       this.pos.x += (d.x - this.pos.x) * k;
       this.pos.z += (d.z - this.pos.z) * k;
       this.pos.y += (d.y - this.pos.y) * (1 - Math.exp(-dt * (phys.grounded ? 6 : 3.5)));
-      if (this.pos.y < gh) this.pos.y = gh;
+      // ease up over rises instead of snapping; only a hard floor prevents clipping
+      if (this.pos.y < gh) this.pos.y += (gh - this.pos.y) * (1 - Math.exp(-dt * 14));
+      if (this.pos.y < gh - 0.45) this.pos.y = gh - 0.45;
     }
     const l = this._l.set(p.x + fx * 2.2, p.y + 0.95, p.z + fz * 2.2);
     if (instant) this.look.copy(l);
