@@ -1,0 +1,365 @@
+// Visual bike + rider for one player: kit colours, number plates, suspension,
+// steering, wheel spin and a two-bone IK rider. Also runs the bail tumble.
+import * as THREE from 'three';
+import { clamp } from './noise.js';
+
+export const KITS = [
+  { name: 'Signal', a: '#E5531A', b: '#1E2023' },
+  { name: 'Fjord', a: '#1F6F8B', b: '#F2EFE7' },
+  { name: 'Moss', a: '#3B7A4A', b: '#F2EFE7' },
+  { name: 'Mustard', a: '#D9A91E', b: '#1E2023' },
+  { name: 'Brick', a: '#A8322C', b: '#F2EFE7' },
+  { name: 'Sand', a: '#BFA67A', b: '#1E2023' },
+  { name: 'Chalk', a: '#E9E4D8', b: '#C2362B' },
+  { name: 'Coal', a: '#2B2D31', b: '#E5531A' },
+];
+
+const STEER_AXIS = new THREE.Vector3(0, Math.cos((27 * Math.PI) / 180), -Math.sin((27 * Math.PI) / 180));
+const X = new THREE.Vector3(1, 0, 0);
+const Z = new THREE.Vector3(0, 0, 1);
+
+function numberTexture(num, { bg = '#F2EFE7', fg = '#16171A', w = 256, h = 256, transparent = false, stroke = null } = {}) {
+  const cv = document.createElement('canvas');
+  cv.width = w;
+  cv.height = h;
+  const c = cv.getContext('2d');
+  if (!transparent) {
+    c.fillStyle = bg;
+    c.fillRect(0, 0, w, h);
+  }
+  c.textAlign = 'center';
+  c.textBaseline = 'middle';
+  c.font = `800 ${Math.round(h * 0.62)}px "Archivo Variable", "Archivo", sans-serif`;
+  c.fontStretch = 'condensed';
+  if (stroke) {
+    c.lineWidth = h * 0.05;
+    c.strokeStyle = stroke;
+    c.strokeText(String(num), w / 2, h * 0.54);
+  }
+  c.fillStyle = fg;
+  c.fillText(String(num), w / 2, h * 0.54);
+  const t = new THREE.CanvasTexture(cv);
+  t.colorSpace = THREE.SRGBColorSpace;
+  t.anisotropy = 4;
+  t.flipY = false; // glTF UV convention
+  return t;
+}
+
+// two-bone IK: returns the middle joint position
+const _d = new THREE.Vector3();
+const _pp = new THREE.Vector3();
+function solve2(a, t, l1, l2, pole, out) {
+  _d.subVectors(t, a);
+  let dist = _d.length();
+  const max = l1 + l2 - 1e-3;
+  dist = clamp(dist, Math.abs(l1 - l2) + 1e-3, max);
+  _d.normalize();
+  const x = (l1 * l1 - l2 * l2 + dist * dist) / (2 * dist);
+  const h = Math.sqrt(Math.max(0, l1 * l1 - x * x));
+  _pp.copy(pole).addScaledVector(_d, -pole.dot(_d)).normalize();
+  out.copy(a).addScaledVector(_d, x).addScaledVector(_pp, h);
+  return dist >= max - 1e-3;
+}
+
+const _m = new THREE.Matrix4();
+const _x = new THREE.Vector3();
+const _y = new THREE.Vector3();
+const _z = new THREE.Vector3();
+// orient a segment whose geometry hangs along local -Y from `from` toward `to`
+function aim(obj, from, to, pole) {
+  _y.subVectors(from, to).normalize();
+  _z.copy(pole).addScaledVector(_y, -pole.dot(_y)).normalize();
+  _x.crossVectors(_y, _z);
+  _m.makeBasis(_x, _y, _z);
+  obj.position.copy(from);
+  obj.quaternion.setFromRotationMatrix(_m);
+}
+
+export class BikeView {
+  constructor(assets, { kit = 0, number = 27 } = {}) {
+    this.root = new THREE.Group(); // world transform = physics pose
+    this.body = new THREE.Group(); // suspension offset inside root
+    this.root.add(this.body);
+    this.bike = assets.bike.clone(true);
+    this.body.add(this.bike);
+    this.rider = new THREE.Group();
+    this.body.add(this.rider);
+
+    const get = (n) => this.bike.getObjectByName(n);
+    this.steerNode = get('Steer');
+    this.forkLower = get('ForkLower');
+    this.frontWheel = get('FrontWheel');
+    this.swingarm = get('Swingarm');
+    this.rearWheel = get('RearWheel');
+    this.gripL = get('GripL');
+    this.gripR = get('GripR');
+    this.forkRest = this.forkLower.position.clone();
+    this.bike.updateMatrixWorld(true);
+    const local = (o) => this.bike.worldToLocal(o.getWorldPosition(new THREE.Vector3()));
+    this.pegL = local(get('PegL'));
+    this.pegR = local(get('PegR'));
+
+    // rider: flatten the jointed parts into the rider group
+    const src = assets.rider.clone(true);
+    this.parts = {};
+    this.rest = {};
+    for (const name of ['Pelvis', 'Torso', 'Head', 'UpperArmL', 'UpperArmR', 'ForearmL', 'ForearmR', 'ThighL', 'ThighR', 'ShinL', 'ShinR', 'FootL', 'FootR']) {
+      const o = src.getObjectByName(name);
+      this.rest[name] = o.position.clone();
+      o.removeFromParent();
+      this.rider.add(o);
+      this.parts[name] = o;
+    }
+    const R = this.rest;
+    this.len = {
+      upper: R.UpperArmL.distanceTo(R.ForearmL),
+      fore: 0.3,
+      thigh: R.ThighL.distanceTo(R.ShinL),
+      shin: R.ShinL.distanceTo(R.FootL),
+    };
+    this.off = {
+      shoulderL: R.UpperArmL.clone().sub(R.Torso),
+      shoulderR: R.UpperArmR.clone().sub(R.Torso),
+      neck: R.Head.clone().sub(R.Torso),
+      hipL: R.ThighL.clone().sub(R.Pelvis),
+      hipR: R.ThighR.clone().sub(R.Pelvis),
+      waist: R.Torso.clone().sub(R.Pelvis),
+    };
+
+    this.setKit(kit, number);
+    this.spinF = 0;
+    this.spinR = 0;
+    this.pose = { fore: 0, crouch: 0, side: 0, lean: 0.55 };
+    this.tumble = null;
+    this._tmp = {
+      pelvis: new THREE.Vector3(),
+      torsoQ: new THREE.Quaternion(),
+      pelvisQ: new THREE.Quaternion(),
+      v: new THREE.Vector3(),
+      w: new THREE.Vector3(),
+      mid: new THREE.Vector3(),
+      grip: new THREE.Vector3(),
+      ank: new THREE.Vector3(),
+      q: new THREE.Quaternion(),
+      q2: new THREE.Quaternion(),
+    };
+  }
+
+  setKit(kit, number) {
+    const k = KITS[kit % KITS.length];
+    this.kit = kit;
+    this.number = number;
+    const recolor = (obj) =>
+      obj.traverse((o) => {
+        if (!o.isMesh) return;
+        const n = o.material.name;
+        const map = {
+          PlasticAccent: k.a,
+          Jersey: k.a,
+          Helmet: k.a,
+          PantsAccent: k.a,
+          Strap: k.a,
+          JerseyAccent: k.b,
+          HelmetAccent: k.b,
+        };
+        if (map[n]) {
+          o.material = o.material.clone();
+          o.material.name = n;
+          o.material.color.set(map[n]);
+        } else if (n === 'Plate') {
+          o.material = o.material.clone();
+          o.material.name = n;
+          o.material.color.set('#ffffff');
+          o.material.map = numberTexture(number, { bg: '#F2EFE7', fg: '#16171A' });
+        } else if (n === 'JerseyNumber') {
+          o.material = o.material.clone();
+          o.material.name = n;
+          o.material.color.set('#ffffff');
+          o.material.transparent = true;
+          o.material.map = numberTexture(number, { transparent: true, fg: k.b, w: 256, h: 256 });
+          o.material.polygonOffset = true;
+          o.material.polygonOffsetFactor = -2;
+        }
+      });
+    recolor(this.bike);
+    recolor(this.rider);
+  }
+
+  // a: {steer, compF, compR, throttle, brake, preload, superman, airborne, pitchRate, speed}
+  update(dt, a) {
+    if (this.tumble) return this._updateTumble(dt);
+    const T = this._tmp;
+    // wheels + suspension
+    const r = a.speed * dt;
+    this.spinF += r / 0.352;
+    this.spinR += r / 0.336;
+    this.frontWheel.rotation.x = this.spinF;
+    this.rearWheel.rotation.x = this.spinR;
+    this.steerNode.quaternion.setFromAxisAngle(STEER_AXIS, -a.steer * 1.4);
+    const cf = clamp(a.compF, 0, 1) * 0.16;
+    const cr = clamp(a.compR, 0, 1) * 0.16;
+    this.forkLower.position.copy(this.forkRest).addScaledVector(STEER_AXIS, cf);
+    this.swingarm.rotation.x = cr / 0.62;
+    this.body.position.y = -(cf + cr) * 0.35;
+
+    // rider body targets (bike-local space)
+    const P = this.pose;
+    const k = Math.min(1, dt * 7);
+    const foreT = a.airborne ? clamp(-a.pitchRate * 0.025, -0.12, 0.1) : (a.throttle * 0.06 - a.brake * 0.13);
+    P.fore += (foreT - P.fore) * k;
+    const crouchT = Math.max(a.preload * 0.22, (a.compF + a.compR) * 0.12) + (a.airborne ? 0.04 : 0);
+    P.crouch += (crouchT - P.crouch) * Math.min(1, dt * 12);
+    P.side += (-a.steer * 0.12 - P.side) * k;
+    const sup = clamp(a.superman || 0, 0, 1);
+
+    const pel = T.pelvis.set(P.side, 1.13 - P.crouch + sup * 0.18, -0.11 + P.fore - sup * 0.22);
+    const lean = 0.5 + a.throttle * 0.12 + P.crouch * 0.8 + sup * 0.75;
+    T.pelvisQ.setFromAxisAngle(X, lean * 0.55);
+    T.torsoQ.setFromAxisAngle(X, lean);
+    T.q.setFromAxisAngle(Z, P.side * 1.2);
+    T.torsoQ.premultiply(T.q);
+    this.parts.Pelvis.position.copy(pel);
+    this.parts.Pelvis.quaternion.copy(T.pelvisQ);
+    const torsoPos = T.v.copy(this.off.waist).applyQuaternion(T.pelvisQ).add(pel);
+    this.parts.Torso.position.copy(torsoPos);
+    this.parts.Torso.quaternion.copy(T.torsoQ);
+    // head looks down the trail
+    const neck = T.w.copy(this.off.neck).applyQuaternion(T.torsoQ).add(torsoPos);
+    this.parts.Head.position.copy(neck);
+    this.parts.Head.quaternion.setFromAxisAngle(X, lean * 0.25);
+
+    // arms -> grips
+    this.bike.updateMatrixWorld(true);
+    for (const side of ['L', 'R']) {
+      const s = side === 'L' ? 1 : -1;
+      const sh = T.w.copy(side === 'L' ? this.off.shoulderL : this.off.shoulderR).applyQuaternion(T.torsoQ).add(torsoPos);
+      const g = (side === 'L' ? this.gripL : this.gripR).getWorldPosition(T.grip);
+      this.body.worldToLocal(g);
+      const pole = T.v.set(s * 1.0, -0.35, -0.5);
+      solve2(sh, g, this.len.upper, this.len.fore, pole, T.mid);
+      aim(this.parts['UpperArm' + side], sh, T.mid, T.q2.identity() && T.v.set(0, 0, 1));
+      aim(this.parts['Forearm' + side], T.mid, g, T.v.set(0, 0.4, 1));
+      // legs -> pegs (or flung back for the superman)
+      const hip = T.w.copy(side === 'L' ? this.off.hipL : this.off.hipR).applyQuaternion(T.pelvisQ).add(pel);
+      const peg = side === 'L' ? this.pegL : this.pegR;
+      const ank = T.ank.set(peg.x, peg.y + 0.085, peg.z - 0.1);
+      if (sup > 0) ank.lerp(T.v.set(s * 0.24, 1.05 + sup * 0.1, -1.0), sup);
+      const kneePole = T.v.set(s * 0.3, 0.1, 1);
+      solve2(hip, ank, this.len.thigh, this.len.shin, kneePole, T.mid);
+      // actual ankle (target may be out of reach)
+      const shinDir = T.grip.subVectors(ank, T.mid).normalize();
+      const realAnk = T.ank.copy(T.mid).addScaledVector(shinDir, this.len.shin);
+      aim(this.parts['Thigh' + side], hip, T.mid, T.v.set(0, 0, 1));
+      aim(this.parts['Shin' + side], T.mid, realAnk, T.v.set(0, 0, 1));
+      const foot = this.parts['Foot' + side];
+      foot.position.copy(realAnk);
+      foot.quaternion.setFromAxisAngle(X, sup * -1.0);
+    }
+  }
+
+  // ---------------------------------------------------------------- bails
+  // move the rider's parts into a free-floating world-space group
+  detachRider(scene) {
+    if (this.detached) return this.detached;
+    this.root.updateMatrixWorld(true);
+    const g = new THREE.Group();
+    g.position.setFromMatrixPosition(this.rider.matrixWorld);
+    g.quaternion.setFromRotationMatrix(this.rider.matrixWorld);
+    scene.add(g);
+    g.add(...Object.values(this.parts));
+    this.detached = g;
+    return g;
+  }
+
+  attachRider() {
+    if (!this.detached) return;
+    this.rider.add(...Object.values(this.parts));
+    this.detached.removeFromParent();
+    this.detached = null;
+    for (const [n, p] of Object.entries(this.rest)) {
+      this.parts[n].position.copy(p);
+      this.parts[n].rotation.set(0, 0, 0);
+    }
+  }
+
+  // remote bails: rider transform comes from the network, limbs flail locally
+  remoteTumble(r, scene, dt) {
+    const g = this.detachRider(scene);
+    g.position.set(r[0], r[1], r[2]);
+    g.quaternion.set(r[3], r[4], r[5], r[6]);
+    this._flail = (this._flail || 0) + dt;
+    const tt = this._flail * 9;
+    for (const [name, ph] of [['UpperArmL', 0], ['UpperArmR', 2], ['ThighL', 1], ['ThighR', 3]]) {
+      this.parts[name].rotation.x += Math.sin(tt + ph) * 2 * dt;
+    }
+  }
+
+  startTumble(vel, scene) {
+    // detach the rider into world space and throw both bodies
+    const riderWorld = this.detachRider(scene);
+    const rnd = () => Math.random() * 2 - 1;
+    const v = vel.clone();
+    this.tumble = {
+      t: 0,
+      scene,
+      rider: {
+        obj: riderWorld,
+        v: v.clone().multiplyScalar(0.85).add(new THREE.Vector3(0, 3.5, 0)),
+        w: new THREE.Vector3(rnd() * 6 + 4, rnd() * 4, rnd() * 6),
+      },
+      bike: {
+        obj: this.root,
+        v: v.clone().multiplyScalar(0.7).add(new THREE.Vector3(0, 2, 0)),
+        w: new THREE.Vector3(rnd() * 5, rnd() * 6, rnd() * 7),
+      },
+      flail: Math.random() * 10,
+    };
+  }
+
+  _updateTumble(dt) {
+    const T = this.tumble;
+    T.t += dt;
+    for (const b of [T.rider, T.bike]) {
+      b.v.y -= 10.5 * dt;
+      b.obj.position.addScaledVector(b.v, dt);
+      const h = this.ground ? this.ground(b.obj.position.x, b.obj.position.z) : 0;
+      const lift = b === T.rider ? 0.35 : 0.4;
+      if (b.obj.position.y < h + lift) {
+        b.obj.position.y = h + lift;
+        if (b.v.y < 0) b.v.y *= -0.32;
+        b.v.x *= 0.9;
+        b.v.z *= 0.9;
+        b.w.multiplyScalar(0.88);
+      }
+      const ang = b.w.length();
+      if (ang > 1e-4) {
+        const q = new THREE.Quaternion().setFromAxisAngle(b.w.clone().normalize(), ang * dt);
+        b.obj.quaternion.premultiply(q);
+      }
+    }
+    // limbs flail while airborne, then go limp
+    const f = Math.max(0, 1 - T.t / 1.6);
+    const tt = T.t * 9 + T.flail;
+    for (const [name, ph] of [['UpperArmL', 0], ['UpperArmR', 2], ['ThighL', 1], ['ThighR', 3], ['ForearmL', 4], ['ForearmR', 5], ['ShinL', 1.5], ['ShinR', 4.5]]) {
+      const o = this.parts[name];
+      o.rotation.x += Math.sin(tt + ph) * 3 * f * dt;
+      o.rotation.z += Math.cos(tt * 0.7 + ph) * 2 * f * dt;
+    }
+  }
+
+  endTumble() {
+    this.attachRider();
+    this.tumble = null;
+  }
+
+  // the tumbling rider's world transform (for the network)
+  tumbleRider() {
+    return this.tumble?.rider.obj;
+  }
+
+  dispose() {
+    this.endTumble();
+    this.attachRider();
+    this.root.removeFromParent();
+  }
+}

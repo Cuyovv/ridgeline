@@ -1,0 +1,51 @@
+// WebSocket client with automatic reconnect. Falls back to offline play.
+export class Net {
+  constructor(room, handlers) {
+    this.room = room;
+    this.h = handlers;
+    this.ws = null;
+    this.id = null;
+    this.online = false;
+    this.retry = 0;
+    this.hello = null;
+  }
+
+  connect() {
+    const proto = location.protocol === 'https:' ? 'wss' : 'ws';
+    const ws = (this.ws = new WebSocket(`${proto}://${location.host}/ws?room=${encodeURIComponent(this.room)}`));
+    ws.onopen = () => {
+      this.retry = 0;
+      if (this.hello) this.send(this.hello);
+    };
+    ws.onmessage = (e) => {
+      let m;
+      try {
+        m = JSON.parse(e.data);
+      } catch {
+        return;
+      }
+      if (m.t === 'welcome') {
+        this.id = m.id;
+        this.online = true;
+      }
+      this.h[m.t]?.(m);
+    };
+    ws.onclose = () => {
+      const was = this.online;
+      this.online = false;
+      this.h.status?.(false, was);
+      const wait = Math.min(15000, 1000 * 2 ** this.retry++);
+      setTimeout(() => this.connect(), wait);
+    };
+    ws.onerror = () => {};
+  }
+
+  setHello(name, color, number) {
+    this.hello = { t: 'hello', name, color, number };
+    this.send(this.hello);
+  }
+
+  send(m) {
+    if (this.ws?.readyState === 1) this.ws.send(JSON.stringify(m));
+  }
+}

@@ -1,0 +1,167 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Ridgeline — Downhill Enduro</title>
+    <meta name="description" content="Freeride dirt bikes down a procedurally generated mountain, with friends." />
+    <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+    <meta name="theme-color" content="#16171A" />
+  </head>
+  <body>
+    <canvas id="gl"></canvas>
+
+    <!-- ============================================================ LOADING -->
+    <div id="loading" class="screen loading">
+      <div class="load-inner">
+        <div class="wordmark small" aria-label="Ridgeline">Ridgeline</div>
+        <div class="loadbar"><i id="loadBar"></i></div>
+        <p class="mono" id="loadMsg">Unloading the van</p>
+      </div>
+    </div>
+
+    <!-- ============================================================ MENU -->
+    <div id="menu" class="screen" hidden>
+      <aside class="sheet">
+        <header class="mast">
+          <div class="mast-row mono"><span class="tag">RL·26</span><span>Downhill enduro</span><span class="sep"></span><span id="mastRoom">Open practice</span></div>
+          <h1 class="wordmark">Ridgeline</h1>
+        </header>
+
+        <section class="track">
+          <div class="track-head">
+            <div>
+              <span class="label">Today's line</span>
+              <h2 id="trackName">—</h2>
+            </div>
+            <div class="trackno"><span class="label">No.</span><b id="trackNo">0000</b></div>
+          </div>
+          <div class="map">
+            <canvas id="topo" width="760" height="400"></canvas>
+            <div class="map-key mono">
+              <span><i class="k-line"></i>Course</span>
+              <span><i class="k-cp"></i>Gate</span>
+              <span><i class="k-jump"></i>Feature</span>
+              <span class="k-int">Contours 10 m</span>
+            </div>
+          </div>
+          <dl class="stats">
+            <div><dt>Length</dt><dd id="stLen">—</dd></div>
+            <div><dt>Vertical</dt><dd id="stDrop">—</dd></div>
+            <div><dt>Features</dt><dd id="stFeat">—</dd></div>
+            <div><dt>Gates</dt><dd id="stGates">—</dd></div>
+          </dl>
+        </section>
+
+        <section class="entry">
+          <label class="field f-name"><span class="label">Rider</span><input id="inName" maxlength="16" autocomplete="off" spellcheck="false" /></label>
+          <label class="field f-num"><span class="label">No.</span><input id="inNum" maxlength="3" inputmode="numeric" autocomplete="off" /></label>
+          <div class="field f-kit"><span class="label">Kit <em id="kitName"></em></span><div id="kits" class="kits"></div></div>
+        </section>
+
+        <button id="btnRide" class="ride" disabled><span>Drop in</span><svg viewBox="0 0 40 16" aria-hidden="true"><path d="M0 8h36M29 1l7 7-7 7" /></svg></button>
+
+        <footer class="room mono">
+          <span id="netDot" class="dot"></span><span id="roomLabel">Connecting…</span>
+          <span class="grow"></span>
+          <button id="btnReroll" class="link">New track</button>
+          <button id="btnInvite" class="link">Copy invite</button>
+        </footer>
+      </aside>
+
+      <aside class="board">
+        <div class="board-sec">
+          <h3><span>Fastest</span><em class="mono">this line</em></h3>
+          <ol id="boardList" class="times"></ol>
+        </div>
+        <div class="board-sec">
+          <h3><span>On the hill</span><em class="mono" id="onlineCount">0</em></h3>
+          <ul id="riderList" class="riders"></ul>
+        </div>
+      </aside>
+
+      <div class="keys mono">
+        <span><kbd>W</kbd> gas · lean fwd</span><span><kbd>S</kbd> brake · lean back</span><span><kbd>A</kbd><kbd>D</kbd> steer · spin</span>
+        <span><kbd>Q</kbd><kbd>E</kbd> whip</span><span><kbd>Space</kbd> hop · superman</span><span><kbd>R</kbd> reset</span><span><kbd>C</kbd> camera</span><span><kbd>Enter</kbd> chat</span>
+      </div>
+    </div>
+
+    <!-- ============================================================ HUD -->
+    <div id="hud" hidden>
+      <div class="plate time-plate">
+        <div class="plate-tab mono" id="hCp">Start</div>
+        <div id="hTime" class="time">0:00.00</div>
+        <div id="hSplit" class="split mono"></div>
+      </div>
+
+      <div class="profile">
+        <svg id="hProfile" viewBox="0 0 1000 64" preserveAspectRatio="none"></svg>
+      </div>
+
+      <div class="plate rep-plate">
+        <span class="plate-tab mono">Rep</span>
+        <b id="hRep">0</b>
+      </div>
+
+      <div class="speedo">
+        <b id="hSpeed">0</b>
+        <span class="mono">km/h</span>
+        <div class="ticks" id="hTicks"></div>
+      </div>
+
+      <div id="hChain" class="chain" hidden>
+        <div class="chain-head"><b id="hChainPts">0</b><span id="hMult" class="mult">×1</span></div>
+        <ul id="hTricks"></ul>
+        <div class="chain-timer"><i id="hChainBar"></i></div>
+      </div>
+
+      <ul id="hFeed" class="feed mono"></ul>
+      <ul id="hChat" class="chatlog"></ul>
+      <input id="chatIn" class="chat-in" maxlength="140" placeholder="Say something, Enter to send" hidden />
+
+      <div id="bail" class="bail" hidden>
+        <b>Bailed</b>
+        <span id="bailReason" class="mono"></span>
+      </div>
+      <div id="banner" class="banner"></div>
+    </div>
+
+    <!-- ============================================================ PAUSE -->
+    <div id="pause" class="screen modal" hidden>
+      <div class="card">
+        <div class="card-head"><span class="label">Paused</span><h2 id="pauseTrack">—</h2></div>
+        <nav class="stack">
+          <button data-act="resume" class="row-btn"><span>Keep riding</span><kbd>Esc</kbd></button>
+          <button data-act="reset" class="row-btn"><span>Reset to trail</span><kbd>R</kbd></button>
+          <button data-act="restart" class="row-btn"><span>Restart run</span><kbd>T</kbd></button>
+          <button data-act="camera" class="row-btn"><span>Camera: <em id="camName">Chase</em></span><kbd>C</kbd></button>
+          <button data-act="sound" class="row-btn"><span>Sound: <em id="soundName">On</em></span><kbd>M</kbd></button>
+          <button data-act="menu" class="row-btn"><span>Back to the map</span><kbd></kbd></button>
+        </nav>
+      </div>
+    </div>
+
+    <!-- ============================================================ FINISH -->
+    <div id="finish" class="screen modal" hidden>
+      <div class="card result">
+        <div class="card-head">
+          <span class="label">Run complete · <span id="fTrack"></span></span>
+          <div id="fTime" class="big-time">0:00.00</div>
+          <div id="fNote" class="mono note"></div>
+        </div>
+        <table class="splits mono" id="fSplits"></table>
+        <div class="result-row">
+          <div><span class="label">Rep</span><b id="fRep">0</b></div>
+          <div><span class="label">Board</span><b id="fPos">—</b></div>
+          <div><span class="label">Bails</span><b id="fBails">0</b></div>
+        </div>
+        <div class="stack">
+          <button id="btnAgain" class="ride compact"><span>Ride again</span><svg viewBox="0 0 40 16" aria-hidden="true"><path d="M0 8h36M29 1l7 7-7 7" /></svg></button>
+          <button id="btnFinMenu" class="row-btn"><span>Back to the map</span><kbd></kbd></button>
+        </div>
+      </div>
+    </div>
+
+    <script type="module" src="/src/main.js"></script>
+  </body>
+</html>

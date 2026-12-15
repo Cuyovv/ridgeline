@@ -1,0 +1,385 @@
+// Arcade dirt-bike model over the analytic height field.
+// Conventions: yaw rotates about +Y (0 = facing +Z / downhill),
+// pitch > 0 is nose-down, roll > 0 is leaning right. Euler order 'YXZ'.
+import * as THREE from 'three';
+import { clamp } from './noise.js';
+
+const G = 10.5;
+const WHEELBASE = 1.48;
+const HALF_WB = 0.74;
+const TAU = Math.PI * 2;
+
+const _n = new THREE.Vector3();
+const _f = new THREE.Vector3();
+const _s = new THREE.Vector3();
+const _e = new THREE.Euler(0, 0, 0, 'YXZ');
+const _up = new THREE.Vector3();
+const _fw = new THREE.Vector3();
+
+const wrap = (a) => {
+  a = (a + Math.PI) % TAU;
+  if (a < 0) a += TAU;
+  return a - Math.PI;
+};
+
+export class BikePhysics {
+  constructor(track) {
+    this.track = track;
+    this.pos = new THREE.Vector3();
+    this.vel = new THREE.Vector3();
+    this.quat = new THREE.Quaternion();
+    this.normal = new THREE.Vector3(0, 1, 0);
+    this.events = [];
+    this.reset(3);
+  }
+
+  reset(z, yawOverride) {
+    const tp = this.track.trailPoint(z);
+    this.pos.set(tp.x, tp.y, tp.z);
+    this.vel.set(0, 0, 0);
+    this.yaw = yawOverride ?? tp.yaw;
+    this.pitch = 0;
+    this.roll = 0;
+    this.pitchRate = 0;
+    this.yawRate = 0;
+    this.groundPitchPrev = 0;
+    this.groundPitchRate = 0;
+    this.lean = 0;
+    this.steer = 0;
+    this.grounded = true;
+    this.airTime = 0;
+    this.compF = 0;
+    this.compR = 0;
+    this.preload = 0;
+    this.throttle = 0;
+    this.brake = 0;
+    this.surface = 0;
+    this.slip = 0;
+    this.bailed = false;
+    this.superman = 0;
+    this.trick = null;
+    this.speed = 0;
+    this._updateGroundPose(1);
+  }
+
+  get forward() {
+    return _fw.set(Math.sin(this.yaw), 0, Math.cos(this.yaw));
+  }
+
+  // ------------------------------------------------------------------ step
+  step(dt, inp) {
+    if (this.bailed) return;
+    this.throttle += ((inp.throttle ? 1 : 0) - this.throttle) * Math.min(1, dt * 8);
+    this.brake = inp.brake ? 1 : 0;
+    if (this.grounded) this._ground(dt, inp);
+    else this._air(dt, inp);
+    this.speed = this.vel.length();
+    this._collide();
+  }
+
+  _ground(dt, inp) {
+    const tr = this.track;
+    const p = this.pos;
+    const v = this.vel;
+    tr.normalAt(p.x, p.z, _n);
+    this.normal.copy(_n);
+    this.surface = tr.surfaceAt(p.x, p.z);
+    const grassy = this.surface;
+
+    // frame on the ground plane
+    _f.set(Math.sin(this.yaw), 0, Math.cos(this.yaw));
+    _f.addScaledVector(_n, -_f.dot(_n)).normalize();
+    _s.crossVectors(_n, _f).normalize(); // left
+    let vf = v.dot(_f);
+    let vs = v.dot(_s);
+
+    // gravity along the slope: g - n (g . n)
+    v.y -= G * dt;
+    v.addScaledVector(_n, G * _n.y * dt);
+
+    // engine & brakes
+    const maxV = 26 - grassy * 6;
+    if (this.throttle > 0.01 && vf < maxV) {
+      const a = 11.5 * this.throttle * (1 - (Math.max(0, vf) / maxV) ** 2) * (1 - grassy * 0.25);
+      v.addScaledVector(_f, a * dt);
+    }
+    if (this.brake) {
+      if (vf > 0.6) v.addScaledVector(_f, -Math.min(vf, 15 * dt));
+      else if (vf > -3.5) v.addScaledVector(_f, -5 * dt); // creep backwards
+    }
+    vf = v.dot(_f);
+    // rolling resistance + aero
+    const sp = v.length();
+    if (sp > 0.01) {
+      const rr = (0.12 + grassy * 0.55) * G * 0.1 + 0.0042 * sp * sp;
+      v.multiplyScalar(Math.max(0, sp - rr * dt) / sp);
+    }
+
+    // steering: bar angle shrinks with speed; yaw rate from bicycle model
+    const target = inp.steer * (0.6 / (1 + Math.abs(vf) * 0.11));
+    this.steer += (target - this.steer) * Math.min(1, dt * 10);
+    const yawRate = (vf * Math.tan(-this.steer)) / WHEELBASE;
+    this.yaw += yawRate * dt;
+
+    // lateral grip, limited: exceeding it makes the bike drift
+    vs = v.dot(_s);
+    const grip = G * (1.3 - grassy * 0.4) * (this.brake ? 0.85 : 1);
+    const dv = clamp(-vs, -grip * dt, grip * dt);
+    v.addScaledVector(_s, dv);
+    this.slip = Math.min(1, Math.abs(vs + dv) / 4);
+
+    // stay on the surface plane
+    const vn = v.dot(_n);
+    if (vn < 0) v.addScaledVector(_n, -vn);
+
+    // bunny hop: hold to preload, release to pop
+    if (inp.hop) this.preload = Math.min(1, this.preload + dt * 3);
+    else if (this.preload > 0.25) {
+      v.addScaledVector(_n, 2.2 + this.preload * 2.4);
+      this.events.push({ type: 'hop' });
+      this.preload = 0;
+      p.addScaledVector(_n, 0.06);
+      this._integrate(dt);
+      this._takeoff();
+      return;
+    } else this.preload = 0;
+
+    // lean into corners (visual + used for the trick check)
+    const latAcc = vf * yawRate;
+    const leanT = clamp(Math.atan(latAcc / G) * -1, -0.8, 0.8);
+    this.lean += (leanT - this.lean) * Math.min(1, dt * 6);
+
+    this._integrate(dt);
+    // ground contact
+    const h = tr.groundAt(p.x, p.z);
+    const sep = p.y - h;
+    if (h - p.y > 0.55 && sp > 2) {
+      // ran into a ramp side or a wall
+      this._wall(sp);
+      return;
+    }
+    tr.normalAt(p.x, p.z, _n);
+    const lift = v.dot(_n);
+    if (sep < 0.12 && lift < 1.2) {
+      p.y = h;
+      const vn2 = v.dot(_n);
+      if (vn2 < 0) v.addScaledVector(_n, -vn2);
+      this._updateGroundPose(dt);
+    } else {
+      this._takeoff();
+    }
+    this.compF += (this.preload * 0.6 - this.compF) * Math.min(1, dt * 8);
+    this.compR += (this.preload * 0.6 - this.compR) * Math.min(1, dt * 8);
+  }
+
+  _integrate(dt) {
+    this.pos.addScaledVector(this.vel, dt);
+  }
+
+  _updateGroundPose(dt) {
+    const tr = this.track;
+    const p = this.pos;
+    tr.normalAt(p.x, p.z, _n);
+    const fx = Math.sin(this.yaw);
+    const fz = Math.cos(this.yaw);
+    // pitch/roll of the local surface along the heading
+    const pitchG = Math.atan2(_n.x * fx + _n.z * fz, _n.y);
+    const rollG = Math.atan2(-(_n.x * fz - _n.z * fx), _n.y) * 0.6;
+    const rate = (pitchG - this.groundPitchPrev) / Math.max(dt, 1e-3);
+    this.groundPitchRate += (clamp(rate, -6, 6) - this.groundPitchRate) * Math.min(1, dt * 12);
+    this.groundPitchPrev = pitchG;
+    this.pitch = pitchG;
+    this.roll = rollG + this.lean;
+    this._applyQuat();
+  }
+
+  _applyQuat() {
+    _e.set(this.pitch, this.yaw, this.roll, 'YXZ');
+    this.quat.setFromEuler(_e);
+  }
+
+  _takeoff() {
+    this.grounded = false;
+    this.airTime = 0;
+    this.pitchRate = clamp(this.groundPitchRate * 0.3, -1.5, 1.5);
+    this.yawRate = 0;
+    this.trick = { pitch: 0, yaw: 0, maxRoll: 0, superman: 0, startZ: this.pos.z, takeoffSpeed: this.vel.length() };
+    this.events.push({ type: 'takeoff' });
+  }
+
+  _air(dt, inp) {
+    const v = this.vel;
+    v.y -= G * dt;
+    const sp = v.length();
+    if (sp > 0.01) v.multiplyScalar(Math.max(0, sp - 0.0035 * sp * sp * dt) / sp);
+    this.airTime += dt;
+
+    // pitch: W = nose down (forward), S = nose up (back)
+    const pin = inp.pitch;
+    if (pin) this.pitchRate += pin * 10 * dt;
+    else {
+      // assist: settle the bike parallel to whatever is underneath it
+      const tr = this.track;
+      const fx = Math.sin(this.yaw);
+      const fz = Math.cos(this.yaw);
+      const ahead = clamp(Math.hypot(v.x, v.z) * 0.18, 0, 3);
+      const px = this.pos.x + fx * ahead;
+      const pz = this.pos.z + fz * ahead;
+      const hf = tr.groundAt(px + fx * 1.5, pz + fz * 1.5);
+      const hb = tr.groundAt(px - fx * 1.5, pz - fz * 1.5);
+      const target = Math.atan2(hb - hf, 3);
+      const err = wrap(target - this.pitch);
+      // critically damped: settle onto the nearest landable angle
+      if (Math.abs(err) < 1.5) this.pitchRate += (err * 3.5 - this.pitchRate) * Math.min(1, dt * 7);
+      else this.pitchRate *= 1 - Math.min(1, dt * 0.6);
+    }
+    this.pitchRate = clamp(this.pitchRate, -5.8, 5.8);
+    // spin
+    if (inp.steer) this.yawRate += -inp.steer * 12 * dt;
+    else {
+      const velYaw = Math.atan2(v.x, v.z);
+      const err = wrap(velYaw - this.yaw);
+      if (Math.abs(err) < 1.5) this.yawRate += (err * 3.5 - this.yawRate) * Math.min(1, dt * 7);
+      else this.yawRate *= 1 - Math.min(1, dt * 0.6);
+    }
+    this.yawRate = clamp(this.yawRate, -6.5, 6.5);
+    // whip / table (Q/E)
+    const rollT = inp.whip * 0.95;
+    this.roll += (rollT - this.roll) * Math.min(1, dt * 5);
+    this.lean *= 1 - Math.min(1, dt * 3);
+    this.superman += ((inp.hop ? 1 : 0) - this.superman) * Math.min(1, dt * 6);
+
+    this.pitch += this.pitchRate * dt;
+    this.yaw += this.yawRate * dt;
+    const t = this.trick;
+    t.pitch += this.pitchRate * dt;
+    t.yaw += this.yawRate * dt;
+    t.maxRoll = Math.max(t.maxRoll, Math.abs(this.roll));
+    if (this.superman > 0.8) t.superman += dt;
+    this.steer *= 1 - Math.min(1, dt * 4);
+    this.compF *= 1 - Math.min(1, dt * 6);
+    this.compR *= 1 - Math.min(1, dt * 6);
+    this._applyQuat();
+
+    this._integrate(dt);
+    const h = this.track.groundAt(this.pos.x, this.pos.z);
+    if (this.pos.y <= h) this._land(h);
+  }
+
+  _land(h) {
+    const tr = this.track;
+    const p = this.pos;
+    const v = this.vel;
+    tr.normalAt(p.x, p.z, _n);
+    _up.set(0, 1, 0).applyQuaternion(this.quat);
+    const tilt = Math.acos(clamp(_up.dot(_n), -1, 1));
+    _fw.set(0, 0, 1).applyQuaternion(this.quat);
+    const horiz = Math.hypot(v.x, v.z);
+    const velYaw = Math.atan2(v.x, v.z);
+    const bikeYaw = Math.atan2(_fw.x, _fw.z);
+    const yawErr = horiz > 3 ? Math.abs(wrap(bikeYaw - velYaw)) : 0;
+    const vn = v.dot(_n);
+    p.y = h;
+    const t = this.trick;
+    const air = this.airTime;
+    const feetOff = this.superman > 0.45;
+    this.superman = 0;
+
+    let reason = null;
+    if (tilt > 0.95) reason = 'Over-rotated';
+    else if (yawErr > 1.25) reason = 'Landed sideways';
+    else if (vn < -18.5) reason = 'Flat landing';
+    else if (feetOff) reason = 'Feet off on landing';
+    if (reason) {
+      this.bail(reason);
+      return;
+    }
+    // clean (or sketchy) landing
+    const sketch = clamp((tilt - 0.35) / 0.6, 0, 1) * 0.6 + clamp((yawErr - 0.3) / 0.9, 0, 1) * 0.7;
+    v.addScaledVector(_n, -vn);
+    const sp = v.length();
+    this.yaw = bikeYaw;
+    _f.set(Math.sin(this.yaw), 0, Math.cos(this.yaw));
+    _f.addScaledVector(_n, -_f.dot(_n)).normalize();
+    // redirect most of the speed along the new heading
+    const keep = 1 - 0.45 * sketch - clamp((-vn - 9) / 30, 0, 0.25);
+    const dir = v.clone().normalize().lerp(_f, 0.55).normalize();
+    v.copy(dir.multiplyScalar(sp * keep));
+    this.grounded = true;
+    this.pitchRate = 0;
+    this.yawRate = 0;
+    const impact = clamp(-vn / 10, 0, 1);
+    this.compF = impact;
+    this.compR = impact;
+    this.lean = 0;
+    this._updateGroundPose(1 / 60);
+    this.events.push({ type: 'land', air, trick: t, sketch, impact });
+  }
+
+  _wall(sp) {
+    if (sp > 6.5) {
+      this.bail('Hit the ramp');
+      return;
+    }
+    this.vel.multiplyScalar(-0.2);
+    this.pos.addScaledVector(this.vel, 0.05);
+  }
+
+  _collide() {
+    const p = this.pos;
+    // check both wheels and the middle
+    const fx = Math.sin(this.yaw);
+    const fz = Math.cos(this.yaw);
+    for (const o of [0.7, 0, -0.7]) {
+      const x = p.x + fx * o;
+      const z = p.z + fz * o;
+      const hit = this.track.hitTest(x, z, 0.32, p.y);
+      if (!hit) continue;
+      const { c, d } = hit;
+      const nx = (x - c.x) / (d || 1);
+      const nz = (z - c.z) / (d || 1);
+      const into = -(this.vel.x * nx + this.vel.z * nz);
+      if (into > 5.5) {
+        // bounce the bodies back off the obstacle
+        const vn = this.vel.x * nx + this.vel.z * nz;
+        this.vel.x -= 1.35 * vn * nx;
+        this.vel.z -= 1.35 * vn * nz;
+        this.vel.multiplyScalar(0.7);
+        this.bail(c.h > 3 ? 'Hit a tree' : 'Hit a rock');
+        return;
+      }
+      const push = c.r + 0.32 - d;
+      p.x += nx * push;
+      p.z += nz * push;
+      if (into > 0) {
+        this.vel.x += nx * into * 1.2;
+        this.vel.z += nz * into * 1.2;
+      }
+    }
+    // keep riders inside the valley
+    if (Math.abs(this.track.trailDist(p.x, p.z)) > 300 || p.z < -150 || p.z > this.track.length + 250) this.bail('Out of bounds');
+  }
+
+  bail(reason) {
+    if (this.bailed) return;
+    this.bailed = true;
+    this.grounded = false;
+    this.events.push({ type: 'bail', reason, vel: this.vel.clone(), pos: this.pos.clone(), quat: this.quat.clone() });
+  }
+
+  // stats for the rider animation & network
+  anim() {
+    return {
+      steer: this.steer,
+      compF: this.compF,
+      compR: this.compR,
+      throttle: this.throttle,
+      brake: this.brake,
+      preload: this.preload,
+      superman: this.superman,
+      airborne: !this.grounded,
+      pitchRate: this.pitchRate,
+      speed: this.speed,
+    };
+  }
+}

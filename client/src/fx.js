@@ -1,0 +1,127 @@
+// Soft dust / roost particles from a single pooled THREE.Points.
+import * as THREE from 'three';
+
+const MAX = 900;
+
+export class Dust {
+  constructor(scene) {
+    this.pos = new Float32Array(MAX * 3);
+    this.vel = new Float32Array(MAX * 3);
+    this.life = new Float32Array(MAX);
+    this.max = new Float32Array(MAX);
+    this.size = new Float32Array(MAX);
+    this.col = new Float32Array(MAX * 3);
+    this.alpha = new Float32Array(MAX);
+    this.next = 0;
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.BufferAttribute(this.pos, 3));
+    g.setAttribute('size', new THREE.BufferAttribute(this.size, 1));
+    g.setAttribute('color', new THREE.BufferAttribute(this.col, 3));
+    g.setAttribute('alpha', new THREE.BufferAttribute(this.alpha, 1));
+    const m = new THREE.ShaderMaterial({
+      transparent: true,
+      depthWrite: false,
+      uniforms: { scale: { value: 600 } },
+      vertexShader: /* glsl */ `
+        attribute float size; attribute float alpha; attribute vec3 color;
+        varying float vA; varying vec3 vC;
+        uniform float scale;
+        void main() {
+          vA = alpha; vC = color;
+          vec4 mv = modelViewMatrix * vec4(position, 1.0);
+          gl_PointSize = size * scale / -mv.z;
+          gl_Position = projectionMatrix * mv;
+        }`,
+      fragmentShader: /* glsl */ `
+        varying float vA; varying vec3 vC;
+        void main() {
+          vec2 c = gl_PointCoord - 0.5;
+          float d = dot(c, c) * 4.0;
+          float a = (1.0 - d) * vA;
+          if (a <= 0.003) discard;
+          gl_FragColor = vec4(vC, a * a);
+        }`,
+    });
+    this.points = new THREE.Points(g, m);
+    this.points.frustumCulled = false;
+    scene.add(this.points);
+    this.acc = 0;
+  }
+
+  setViewport(h) {
+    this.points.material.uniforms.scale.value = h * 0.9;
+  }
+
+  emit(x, y, z, vx, vy, vz, size, life, r, g, b) {
+    const i = this.next;
+    this.next = (this.next + 1) % MAX;
+    this.pos[i * 3] = x;
+    this.pos[i * 3 + 1] = y;
+    this.pos[i * 3 + 2] = z;
+    this.vel[i * 3] = vx;
+    this.vel[i * 3 + 1] = vy;
+    this.vel[i * 3 + 2] = vz;
+    this.life[i] = life;
+    this.max[i] = life;
+    this.size[i] = size;
+    this.col[i * 3] = r;
+    this.col[i * 3 + 1] = g;
+    this.col[i * 3 + 2] = b;
+  }
+
+  // continuous roost behind the rear wheel
+  trail(dt, phys) {
+    if (!phys.grounded || phys.bailed) return;
+    const sp = phys.speed;
+    const rate = Math.max(0, sp - 3) * 4 + phys.slip * 60 + phys.throttle * 8 * (sp > 1 ? 1 : 0);
+    this.acc += rate * dt;
+    const fx = Math.sin(phys.yaw);
+    const fz = Math.cos(phys.yaw);
+    const grass = phys.surface;
+    while (this.acc > 1) {
+      this.acc -= 1;
+      const j = () => Math.random() - 0.5;
+      const x = phys.pos.x - fx * 0.85 + j() * 0.3;
+      const z = phys.pos.z - fz * 0.85 + j() * 0.3;
+      const k = 0.5 + Math.random() * 0.3;
+      const c = grass > 0.5 ? [0.42, 0.42, 0.3] : [0.62, 0.5, 0.38];
+      this.emit(x, phys.pos.y + 0.12, z, phys.vel.x * 0.25 + j() * 2, 0.6 + Math.random() * 1.4, phys.vel.z * 0.25 + j() * 2,
+        0.5 + Math.random() * 0.6, 0.9 + Math.random() * 0.9, c[0] * k * 1.6, c[1] * k * 1.6, c[2] * k * 1.6);
+    }
+  }
+
+  burst(p, n, power, spread = 1) {
+    for (let i = 0; i < n; i++) {
+      const a = Math.random() * Math.PI * 2;
+      const s = power * (0.4 + Math.random());
+      const k = 0.85 + Math.random() * 0.25;
+      this.emit(p.x, p.y + 0.15, p.z, Math.cos(a) * s * spread, Math.random() * power * 0.7, Math.sin(a) * s * spread,
+        0.7 + Math.random() * 0.9, 1.2 + Math.random(), 0.95 * k, 0.8 * k, 0.62 * k);
+    }
+  }
+
+  update(dt) {
+    for (let i = 0; i < MAX; i++) {
+      if (this.life[i] <= 0) {
+        this.alpha[i] = 0;
+        continue;
+      }
+      this.life[i] -= dt;
+      const t = 1 - this.life[i] / this.max[i];
+      this.vel[i * 3 + 1] += (0.35 - this.vel[i * 3 + 1] * 0.6) * dt;
+      const drag = Math.exp(-dt * 1.8);
+      this.vel[i * 3] *= drag;
+      this.vel[i * 3 + 2] *= drag;
+      this.pos[i * 3] += this.vel[i * 3] * dt;
+      this.pos[i * 3 + 1] += this.vel[i * 3 + 1] * dt;
+      this.pos[i * 3 + 2] += this.vel[i * 3 + 2] * dt;
+      this.size[i] += dt * 1.3;
+      this.alpha[i] = Math.min(1, t * 6) * (1 - t) * 0.5;
+    }
+    const g = this.points.geometry;
+    g.attributes.position.needsUpdate = true;
+    g.attributes.size.needsUpdate = true;
+    g.attributes.alpha.needsUpdate = true;
+    g.attributes.color.needsUpdate = true;
+  }
+}
