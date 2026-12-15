@@ -22,6 +22,7 @@ other in real time, and races for the room's fastest time.
 | Space | Hold to preload, release to hop | Superman (let go before landing) |
 | R | Reset to trail | |
 | C | Camera (chase, far, helmet) | |
+| F | Frame-rate readout | |
 | Enter | Chat | |
 | Esc | Pause | |
 

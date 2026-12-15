@@ -208,8 +208,19 @@ export class BikePhysics {
     const p = this.pos;
     const fx = Math.sin(this.yaw);
     const fz = Math.cos(this.yaw);
-    const hf = tr.groundAt(p.x + fx * HALF_WB, p.z + fz * HALF_WB);
-    const hr = tr.groundAt(p.x - fx * HALF_WB, p.z - fz * HALF_WB);
+    const hf0 = tr.groundAt(p.x + fx * HALF_WB, p.z + fz * HALF_WB);
+    const hr0 = tr.groundAt(p.x - fx * HALF_WB, p.z - fz * HALF_WB);
+    // a wheel hanging over a lip or gap isn't supported: it can't drop much
+    // below the line through the other wheel and the centre
+    let hf = hf0;
+    let hr = hr0;
+    const df = hf0 - p.y;
+    const dr = hr0 - p.y;
+    if (df + dr < -0.08) {
+      // convex beyond a gentle crest: the lower side is the one in the air
+      if (df < dr) hf = p.y - dr - 0.08;
+      else hr = p.y - df - 0.08;
+    }
     const hR = tr.groundAt(p.x - fz * 0.45, p.z + fx * 0.45);
     const hL = tr.groundAt(p.x + fz * 0.45, p.z - fx * 0.45);
     const pitchG = Math.atan2(hr - hf, WHEELBASE);
@@ -220,10 +231,14 @@ export class BikePhysics {
     const k = instant ? 1 : 1 - Math.exp(-dt * 22);
     this.pitch += wrap(pitchG - this.pitch) * k;
     this.roll += (rollG + this.lean - this.roll) * (instant ? 1 : 1 - Math.exp(-dt * 16));
-    // sit the chassis on the wheel line rather than the single centre point,
-    // so the tyres stay on the dirt over crests and dips
-    const ry = clamp((hf + hr) / 2 - p.y, -0.25, 0.25);
+    // Sit the chassis on the wheels, not the single centre point. Whatever
+    // the (smoothed) pitch is doing, neither tyre may end up under the dirt:
+    // the offset is the lowest height that keeps both contact patches on top.
+    const sp = Math.sin(this.pitch) * HALF_WB;
+    const need = Math.max(hf + sp, hr - sp) - p.y;
+    const ry = clamp((hf + hr) / 2 - p.y, -0.3, 0.3);
     this.rideY += (ry - this.rideY) * k;
+    if (this.rideY < need) this.rideY = Math.min(need, 0.6);
     this._applyQuat();
   }
 
@@ -297,8 +312,28 @@ export class BikePhysics {
     this._applyQuat();
 
     this._integrate(dt);
-    const h = this.track.groundAt(this.pos.x, this.pos.z);
-    if (this.pos.y <= h) this._land(h);
+    const tr = this.track;
+    const p = this.pos;
+    const h = tr.groundAt(p.x, p.z);
+    // land as soon as either tyre (or the bash plate) meets the dirt, not
+    // just when the bike's centre does, so a pitched landing can't sink in
+    _fw.set(0, 0, HALF_WB).applyQuaternion(this.quat);
+    const fy = p.y + this.rideY + _fw.y;
+    const ry = p.y + this.rideY - _fw.y;
+    const penF = tr.groundAt(p.x + _fw.x, p.z + _fw.z) - fy;
+    const penR = tr.groundAt(p.x - _fw.x, p.z - _fw.z) - ry;
+    if (p.y <= h || ((penF >= 0 || penR >= 0) && this.vel.y < 0.5)) {
+      this._land(h);
+      return;
+    }
+    // still rising but a tyre clipped the lip (pulling back too early):
+    // the tyre pushes off the dirt and stops the bike rotating into it
+    const pen = Math.max(penF, penR);
+    if (pen > 0) {
+      p.y += Math.min(pen, 0.3);
+      if (penR > 0 && this.pitchRate < 0) this.pitchRate *= 0.3;
+      if (penF > 0 && this.pitchRate > 0) this.pitchRate *= 0.3;
+    }
   }
 
   _land(h) {
@@ -314,6 +349,13 @@ export class BikePhysics {
     const bikeYaw = Math.atan2(_fw.x, _fw.z);
     const yawErr = horiz > 3 ? Math.abs(wrap(bikeYaw - velYaw)) : 0;
     const vn = v.dot(_n);
+    // a tyre touched first: drop the physics centre onto the ground but keep
+    // the drawn bike where it was; the ride height then settles it smoothly
+    const drop = p.y - h;
+    if (drop > 0) {
+      this.rideY += drop;
+      this.prevPos.y -= drop;
+    }
     p.y = h;
     const t = this.trick;
     const air = this.airTime;

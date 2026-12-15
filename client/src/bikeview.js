@@ -2,6 +2,7 @@
 // steering, wheel spin and a two-bone IK rider. Also runs the bail tumble.
 import * as THREE from 'three';
 import { clamp } from './noise.js';
+import { kitMaterial } from './assets.js';
 
 export const KITS = [
   { name: 'Signal', a: '#E5531A', b: '#1E2023' },
@@ -133,6 +134,7 @@ export class BikeView {
     this.tumble = null;
     this._tmp = {
       pelvis: new THREE.Vector3(),
+      torso: new THREE.Vector3(),
       torsoQ: new THREE.Quaternion(),
       pelvisQ: new THREE.Quaternion(),
       v: new THREE.Vector3(),
@@ -152,6 +154,16 @@ export class BikeView {
     const recolor = (obj) =>
       obj.traverse((o) => {
         if (!o.isMesh) return;
+        if (o.userData.merged) {
+          // batched parts: kit colours are shader inputs, one material per bike
+          if (!o.userData.ownMat) {
+            o.material = kitMaterial(o.material.side);
+            o.userData.ownMat = true;
+          }
+          o.material.userData.kit.kitA.value.set(k.a);
+          o.material.userData.kit.kitB.value.set(k.b);
+          return;
+        }
         const n = o.material.name;
         const map = {
           PlasticAccent: k.a,
@@ -171,6 +183,10 @@ export class BikeView {
           o.material.name = n;
           o.material.color.set('#ffffff');
           o.material.map = numberTexture(number, { bg: '#F2EFE7', fg: '#16171A' });
+          // decal on the side panel: always win the depth test against it
+          o.material.polygonOffset = true;
+          o.material.polygonOffsetFactor = -2;
+          o.material.polygonOffsetUnits = -2;
         } else if (n === 'JerseyNumber') {
           o.material = o.material.clone();
           o.material.name = n;
@@ -220,7 +236,7 @@ export class BikeView {
     T.torsoQ.premultiply(T.q);
     this.parts.Pelvis.position.copy(pel);
     this.parts.Pelvis.quaternion.copy(T.pelvisQ);
-    const torsoPos = T.v.copy(this.off.waist).applyQuaternion(T.pelvisQ).add(pel);
+    const torsoPos = T.torso.copy(this.off.waist).applyQuaternion(T.pelvisQ).add(pel);
     this.parts.Torso.position.copy(torsoPos);
     this.parts.Torso.quaternion.copy(T.torsoQ);
     // head looks down the trail

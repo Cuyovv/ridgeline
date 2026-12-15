@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { smoothstep, clamp, mulberry32 } from './noise.js';
+import { addSheen } from './matte.js';
 
 // lateral column offsets (relative to the trail line): dense near the trail
 function columns() {
@@ -172,12 +173,8 @@ export function buildTerrain(track, scene) {
   }
 
   const tex = detailTexture();
-  const mat = new THREE.MeshStandardMaterial({
-    vertexColors: true,
-    map: tex,
-    roughness: 0.97,
-    metalness: 0,
-  });
+  // matte dirt and grass: Lambert matches PBR at this roughness, for less GPU
+  const mat = addSheen(new THREE.MeshLambertMaterial({ vertexColors: true, map: tex }));
 
   const group = new THREE.Group();
   group.name = 'terrain';

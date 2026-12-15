@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { KICKER } from './track.js';
+import { addSheen } from './matte.js';
 
 const VCOL = new Set(['Bark', 'BarkDead', 'BirchBark', 'Needles', 'Leaves', 'Rock', 'GrassBlade', 'Wood']);
 export const wind = { value: 0 };
@@ -17,13 +18,32 @@ export async function loadAssets(onProgress) {
       onProgress?.(++done / files.length);
     }),
   );
+  // Matte surfaces (bark, needles, grass, rock, wood) get the cheaper
+  // Lambert shading: at roughness ~0.9 the PBR specular term is almost
+  // invisible, and these fill most of the screen.
+  const matte = new Map();
   out.env.traverse((o) => {
     if (!o.isMesh) return;
-    const m = o.material;
+    let m = o.material;
+    if (!matte.has(m)) {
+      let r = m;
+      if (m.isMeshStandardMaterial && m.roughness >= 0.8 && m.metalness < 0.05 && !m.map && !m.transparent) {
+        r = new THREE.MeshLambertMaterial({ color: m.color, side: m.side, vertexColors: m.vertexColors, name: m.name });
+        r.emissive.copy(m.emissive);
+        r.userData.sheen = true;
+      }
+      matte.set(m, r);
+    }
+    o.material = m = matte.get(m);
     if (!VCOL.has(m.name)) m.vertexColors = false;
-    if (m.name === 'GrassBlade' || m.name === 'Needles' || m.name === 'Leaves') addWind(m, m.name === 'GrassBlade' ? 0.09 : 0.0016);
+    if ((m.name === 'GrassBlade' || m.name === 'Needles' || m.name === 'Leaves') && !m.onBeforeCompile.wind) addWind(m, m.name === 'GrassBlade' ? 0.09 : 0.0016);
+    if (m.userData.sheen === true) {
+      addSheen(m);
+      m.userData.sheen = 'done';
+    }
   });
   for (const k of ['bike', 'rider']) {
+    if (!location.search.includes('nomerge')) mergeRigid(out[k]);
     out[k].traverse((o) => {
       if (o.isMesh) {
         // bolts, decals and small trim don't show up in a 2k shadow map
@@ -34,6 +54,115 @@ export async function loadAssets(onProgress) {
     });
   }
   return out;
+}
+
+// ---------------------------------------------------------------- batching
+// The bike and rider are built from many flat-coloured materials. Inside each
+// rigid part, every untextured primitive is merged into one mesh: its colour,
+// roughness and metalness move into vertex attributes, and kit-coloured
+// pieces keep a slot index so the rider's kit can still be changed live.
+// Same look, roughly a quarter of the draw calls.
+const DECALS = new Set(['Plate', 'JerseyNumber']); // get their number texture later
+const KIT_SLOT = { PlasticAccent: 1, Jersey: 1, Helmet: 1, PantsAccent: 1, Strap: 1, JerseyAccent: 2, HelmetAccent: 2 };
+
+export function kitMaterial(side = THREE.FrontSide) {
+  const mat = new THREE.MeshStandardMaterial({ vertexColors: true, side, roughness: 1, metalness: 0 });
+  mat.name = 'Merged';
+  const kitA = { value: new THREE.Color('#E5531A') };
+  const kitB = { value: new THREE.Color('#16171A') };
+  mat.userData.kit = { kitA, kitB };
+  mat.onBeforeCompile = (sh) => {
+    sh.uniforms.kitA = kitA;
+    sh.uniforms.kitB = kitB;
+    sh.vertexShader = sh.vertexShader
+      .replace(
+        '#include <common>',
+        '#include <common>\nattribute vec2 pbr;\nattribute float slot;\nuniform vec3 kitA;\nuniform vec3 kitB;\nvarying vec2 vPbr;',
+      )
+      .replace(
+        '#include <color_vertex>',
+        `#include <color_vertex>
+        vColor.rgb = slot < 0.5 ? vColor.rgb : (slot < 1.5 ? kitA : kitB);
+        vPbr = pbr;`,
+      );
+    sh.fragmentShader = sh.fragmentShader
+      .replace('#include <common>', '#include <common>\nvarying vec2 vPbr;')
+      .replace('#include <roughnessmap_fragment>', 'float roughnessFactor = vPbr.x;')
+      .replace('#include <metalnessmap_fragment>', 'float metalnessFactor = vPbr.y;');
+  };
+  mat.customProgramCacheKey = () => 'merged-pbr';
+  return mat;
+}
+
+function mergeRigid(root) {
+  const groups = [];
+  root.traverse((node) => {
+    const meshes = node.children.filter(
+      (c) =>
+        c.isMesh &&
+        c.children.length === 0 &&
+        !c.material.map &&
+        !DECALS.has(c.material.name) &&
+        !c.material.transparent &&
+        c.material.emissive?.getHex() === 0 &&
+        c.geometry.attributes.normal,
+    );
+    if (meshes.length > 1) groups.push([node, meshes]);
+  });
+  for (const [node, meshes] of groups) {
+    for (const side of [THREE.FrontSide, THREE.DoubleSide]) {
+      const list = meshes.filter((m) => m.material.side === side);
+      if (list.length < 2) continue;
+      let n = 0;
+      for (const m of list) n += m.geometry.attributes.position.count;
+      const pos = new Float32Array(n * 3);
+      const nor = new Float32Array(n * 3);
+      const col = new Float32Array(n * 3);
+      const pbr = new Float32Array(n * 2);
+      const slot = new Float32Array(n);
+      const idx = [];
+      const v = new THREE.Vector3();
+      let o = 0;
+      for (const m of list) {
+        m.updateMatrix();
+        const nm = new THREE.Matrix3().getNormalMatrix(m.matrix);
+        const g = m.geometry;
+        const P = g.attributes.position;
+        const N = g.attributes.normal;
+        const C = g.attributes.color;
+        const mat = m.material;
+        const sl = KIT_SLOT[mat.name] || 0;
+        for (let i = 0; i < P.count; i++) {
+          v.fromBufferAttribute(P, i).applyMatrix4(m.matrix).toArray(pos, (o + i) * 3);
+          v.fromBufferAttribute(N, i).applyMatrix3(nm).normalize().toArray(nor, (o + i) * 3);
+          const c = mat.color;
+          const vc = mat.vertexColors && C ? [C.getX(i), C.getY(i), C.getZ(i)] : [1, 1, 1];
+          col[(o + i) * 3] = c.r * vc[0];
+          col[(o + i) * 3 + 1] = c.g * vc[1];
+          col[(o + i) * 3 + 2] = c.b * vc[2];
+          pbr[(o + i) * 2] = mat.roughness;
+          pbr[(o + i) * 2 + 1] = mat.metalness;
+          slot[o + i] = sl;
+        }
+        if (g.index) for (let i = 0; i < g.index.count; i++) idx.push(g.index.getX(i) + o);
+        else for (let i = 0; i < P.count; i++) idx.push(i + o);
+        o += P.count;
+        m.removeFromParent();
+      }
+      const g = new THREE.BufferGeometry();
+      g.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+      g.setAttribute('normal', new THREE.BufferAttribute(nor, 3));
+      g.setAttribute('color', new THREE.BufferAttribute(col, 3));
+      g.setAttribute('pbr', new THREE.BufferAttribute(pbr, 2));
+      g.setAttribute('slot', new THREE.BufferAttribute(slot, 1));
+      g.setIndex(n > 65535 ? new THREE.Uint32BufferAttribute(idx, 1) : new THREE.Uint16BufferAttribute(idx, 1));
+      g.computeBoundingSphere();
+      const merged = new THREE.Mesh(g, kitMaterial(side));
+      merged.name = `${node.name}_merged`;
+      merged.userData.merged = true;
+      node.add(merged);
+    }
+  }
 }
 
 function addWind(mat, amp) {
@@ -63,6 +192,7 @@ function addWind(mat, amp) {
         transformed.z += sway * ${(amp * 0.6).toFixed(3)} * hgt * hgt;`,
       );
   };
+  mat.onBeforeCompile.wind = true;
   mat.customProgramCacheKey = () => `wind${amp}`;
 }
 

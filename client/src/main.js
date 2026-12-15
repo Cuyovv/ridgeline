@@ -83,6 +83,22 @@ const res = {
 };
 res.scale = Math.max(res.min, Math.min(res.max, store.get('res', res.max)));
 renderer.setPixelRatio(res.scale);
+// F toggles a small frame-rate readout (frame rate, worst frame, render scale)
+const fps = { el: document.createElement('div'), t: 0, n: 0, worst: 0 };
+fps.el.className = 'fps';
+fps.el.hidden = !store.get('fps', false);
+document.body.append(fps.el);
+function updateFps(rawDt) {
+  fps.t += rawDt;
+  fps.n++;
+  fps.worst = Math.max(fps.worst, rawDt);
+  if (fps.t < 0.5) return;
+  if (!fps.el.hidden) {
+    fps.el.textContent = `${Math.round(fps.n / fps.t)} fps · worst ${Math.round(fps.worst * 1000)} ms · ${Math.round(res.scale * 100)}% res`;
+  }
+  fps.t = fps.n = fps.worst = 0;
+}
+
 function adaptResolution(rawDt, active) {
   if (!active || rawDt > 0.25) return; // tab switches and loading hitches don't count
   res.frames++;
@@ -579,6 +595,10 @@ addEventListener('keydown', (e) => {
     return;
   }
   if (e.target instanceof HTMLInputElement) return;
+  if (e.code === 'KeyF') {
+    fps.el.hidden = !fps.el.hidden;
+    store.set('fps', !fps.el.hidden);
+  }
   if (mode === 'ride') {
     if (e.code === 'Escape' || e.code === 'KeyP') {
       mode = 'paused';
@@ -620,6 +640,7 @@ function frame() {
   const rawDt = clock.getDelta();
   const dt = Math.min(rawDt, 0.1);
   adaptResolution(rawDt, mode === 'ride' || mode === 'menu');
+  updateFps(rawDt);
   wind.value += dt;
   if (!track) return renderer.render(scene, camera);
 
@@ -733,7 +754,7 @@ async function boot() {
   ui.show('menu');
   ui.el.btnRide.disabled = false;
   if (params.has('debug')) {
-    window.__rl = { renderer, scene, phys: () => phys, track: () => track, view: () => view, camera, cam: () => cam, run, score, remotes, setMode: (m) => (mode = m) };
+    window.__rl = { renderer, scene, wind, phys: () => phys, track: () => track, view: () => view, camera, cam: () => cam, run, score, remotes, setMode: (m) => (mode = m) };
   }
   frame();
 }
