@@ -101,8 +101,35 @@ kbd {
 }
 .field input:focus { border-bottom-color: var(--signal); }
 .f-num input { font-family: var(--mono); font-weight: 500; text-align: left; }
-.f-kit { grid-column: 1 / -1; margin-top: 10px; }
-.f-kit em { font-style: normal; color: var(--ink); margin-left: 6px; }
+.f-bike { grid-column: 1 / -1; margin-top: 12px; }
+.f-bike em, .f-kit em { font-style: normal; color: var(--ink); margin-left: 6px; }
+.bikes { display: grid; grid-template-columns: repeat(5, 1fr); border: 1.5px solid var(--ink); }
+.bikes button {
+  position: relative; padding: 7px 4px 6px; text-align: left; border-left: 1.5px solid var(--ink);
+  display: flex; flex-direction: column; gap: 2px; transition: background 0.12s;
+}
+.bikes button:first-child { border-left: 0; }
+.bikes button b {
+  font: 800 17px/1 var(--display); font-stretch: 72%; font-variation-settings: 'wdth' 72; text-transform: uppercase; padding-left: 3px;
+}
+.bikes button small { font: 9.5px/1 var(--mono); letter-spacing: 0.08em; text-transform: uppercase; color: var(--ink-2); padding-left: 3px; }
+.bikes button small.ev::before { content: ''; display: inline-block; width: 5px; height: 5px; background: var(--signal); margin-right: 4px; vertical-align: 1px; }
+.bikes button:hover { background: var(--paper-2); }
+.bikes button[aria-checked='true'] { background: var(--ink); color: var(--paper); }
+.bikes button[aria-checked='true'] small { color: #b9b2a3; }
+.bikes.busy button[aria-checked='true']::after {
+  content: ''; position: absolute; left: 0; right: 0; bottom: 0; height: 2px; background: var(--signal);
+  animation: bikeload 0.9s ease-in-out infinite alternate; transform-origin: left;
+}
+@keyframes bikeload { from { transform: scaleX(0.1); } to { transform: scaleX(1); } }
+.bike-info { display: grid; grid-template-columns: 1fr 196px; gap: 14px; align-items: start; margin-top: 7px; }
+.bike-info p { margin: 0; font: 500 12.5px/1.28 var(--display); color: var(--ink-2); min-height: 32px; }
+.bars { display: grid; grid-template-columns: auto 1fr auto 1fr; gap: 5px 7px; padding-top: 2px; margin: 0; font-size: 9.5px; text-transform: uppercase; letter-spacing: 0.06em; }
+.bars dt { color: var(--mute); }
+.bars dd { margin: 0; display: flex; gap: 2px; align-items: center; }
+.bars dd i { flex: 1; height: 6px; border: 1px solid var(--ink); }
+.bars dd i.on { background: var(--ink); }
+.f-kit { grid-column: 1 / -1; margin-top: 12px; }
 .kits { display: grid; grid-template-columns: repeat(8, 1fr); gap: 6px; }
 .kits button {
   aspect-ratio: 1; position: relative; border: 1.5px solid var(--ink); outline-offset: 2px;
@@ -151,6 +178,7 @@ kbd {
 .times .empty, .riders .empty { display: block; color: #8b857a; border: 0; padding: 6px 0; font-size: 11px; }
 .riders li { grid-template-columns: 12px 1fr auto; }
 .riders .n { color: #a8a194; }
+.times .bk { color: #8c867a; font-size: 0.85em; margin-left: 4px; }
 
 .keys {
   position: absolute; right: 28px; bottom: 26px; display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px 16px; max-width: 560px;

@@ -18,4 +18,10 @@ for name in ("bike", "rider", "env"):
     print(f"building {name} -> {path}")
     mod = runpy.run_path(os.path.join(HERE, f"{name}.py"), run_name="build")
     mod["main"](path)
+import bikes  # noqa: E402
+
+for name in bikes.MODELS:
+    path = os.path.join(OUT, f"bike_{name}.glb")
+    print(f"building {name} -> {path}")
+    bikes.build(name, path)
 print("done")

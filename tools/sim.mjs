@@ -1,13 +1,15 @@
 // Headless physics check: an autopilot rides whole courses and reports
-// jumps, bails and speeds.  usage: node tools/sim.mjs [seed ...]
+// jumps, bails and speeds.  usage: [BIKE=id] node tools/sim.mjs [seed ...]
 import { Track } from '../client/src/track.js';
 import { BikePhysics } from '../client/src/physics.js';
+import { bikeById } from '../client/src/bikes.js';
+const spec = bikeById(process.env.BIKE || 'ridge');
 const seeds = process.argv.slice(2).map(Number);
 for (const seed of seeds.length ? seeds : [1, 2, 3]) {
   const t0 = Date.now();
   const tr = new Track(seed);
   const tBuild = Date.now() - t0;
-  const ph = new BikePhysics(tr);
+  const ph = new BikePhysics(tr, spec);
   const dt = 1 / 120;
   let time = 0, bails = [], jumps = [], maxSp = 0, sumSp = 0, n = 0, maxAir = 0;
   while (ph.pos.z < tr.length && time < 400) {

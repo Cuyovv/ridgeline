@@ -3,10 +3,9 @@
 // pitch > 0 is nose-down, roll > 0 is leaning right. Euler order 'YXZ'.
 import * as THREE from 'three';
 import { clamp, smoothstep } from './noise.js';
+import { BIKES } from './bikes.js';
 
 const G = 10.5;
-const WHEELBASE = 1.48;
-const HALF_WB = 0.74;
 const STICK = 1.2; // m/s of lift off the surface needed to leave the ground
 const ABSORB = 25;
 // Drawn chassis on springs (the physics pose stays simple and exact).
@@ -32,8 +31,9 @@ const wrap = (a) => {
 };
 
 export class BikePhysics {
-  constructor(track) {
+  constructor(track, spec = BIKES[0]) {
     this.track = track;
+    this.setBike(spec);
     this.pos = new THREE.Vector3();
     this.vel = new THREE.Vector3();
     this.quat = new THREE.Quaternion();
@@ -99,6 +99,13 @@ export class BikePhysics {
     this.renderQuat.slerpQuaternions(this.prevChQuat, this.chQuat, alpha);
   }
 
+  // per-bike tuning (see bikes.js)
+  setBike(spec) {
+    this.spec = spec;
+    this.wb = spec.wheelbase;
+    this.hwb = spec.wheelbase / 2;
+  }
+
   get forward() {
     return _fw.set(Math.sin(this.yaw), 0, Math.cos(this.yaw));
   }
@@ -133,9 +140,9 @@ export class BikePhysics {
       this.chP += this.chPv * dt;
       // ground right under each tyre (a pitched bike's wheels sit closer in)
       const tr = this.track;
-      const fx = Math.sin(this.yaw) * Math.cos(this.chP) * HALF_WB;
-      const fz = Math.cos(this.yaw) * Math.cos(this.chP) * HALF_WB;
-      const s = Math.sin(this.chP) * HALF_WB;
+      const fx = Math.sin(this.yaw) * Math.cos(this.chP) * this.hwb;
+      const fz = Math.cos(this.yaw) * Math.cos(this.chP) * this.hwb;
+      const s = Math.sin(this.chP) * this.hwb;
       let cF = (tr.groundAt(p.x + fx, p.z + fz) - (this.chY - s)) / TRAVEL;
       let cR = (tr.groundAt(p.x - fx, p.z - fz) - (this.chY + s)) / TRAVEL;
       const over = Math.max(cF, cR) - 1;
@@ -161,9 +168,9 @@ export class BikePhysics {
       // still brushing the ground (just off a lip, or about to land): the
       // wheels stay on top of it, and the chassis rides up if they bottom out
       const tr = this.track;
-      const fx = Math.sin(this.yaw) * Math.cos(this.chP) * HALF_WB;
-      const fz = Math.cos(this.yaw) * Math.cos(this.chP) * HALF_WB;
-      const s = Math.sin(this.chP) * HALF_WB;
+      const fx = Math.sin(this.yaw) * Math.cos(this.chP) * this.hwb;
+      const fz = Math.cos(this.yaw) * Math.cos(this.chP) * this.hwb;
+      const s = Math.sin(this.chP) * this.hwb;
       const needF = (tr.groundAt(p.x + fx, p.z + fz) - (this.chY - s)) / TRAVEL;
       const needR = (tr.groundAt(p.x - fx, p.z - fz) - (this.chY + s)) / TRAVEL;
       const over = Math.max(needF, needR) - 1;
@@ -199,13 +206,14 @@ export class BikePhysics {
     v.addScaledVector(_n, G * _n.y * dt);
 
     // engine & brakes
-    const maxV = 26 - grassy * 6;
+    const B = this.spec;
+    const maxV = B.top - grassy * 6;
     if (this.throttle > 0.01 && vf < maxV) {
-      const a = 11.5 * this.throttle * (1 - (Math.max(0, vf) / maxV) ** 2) * (1 - grassy * 0.25);
+      const a = B.power * this.throttle * (1 - (Math.max(0, vf) / maxV) ** B.curve) * (1 - grassy * 0.25);
       v.addScaledVector(_f, a * dt);
     }
     if (this.brake) {
-      if (vf > 0.6) v.addScaledVector(_f, -Math.min(vf, 15 * dt));
+      if (vf > 0.6) v.addScaledVector(_f, -Math.min(vf, B.brake * dt));
       else if (vf > -3.5) v.addScaledVector(_f, -5 * dt); // creep backwards
     }
     vf = v.dot(_f);
@@ -220,15 +228,15 @@ export class BikePhysics {
     const target = inp.steer * (0.6 / (1 + Math.abs(vf) * 0.11));
     this.steer += (target - this.steer) * Math.min(1, dt * 7);
     // turn rate the tyres can actually hold (braking lets the rear step out)
-    const gripTurn = (G * (1.3 - grassy * 0.4) * (this.brake ? 1.7 : 1.08)) / Math.max(Math.abs(vf), 4);
-    const wantRate = clamp((vf * Math.tan(-this.steer)) / WHEELBASE, -gripTurn, gripTurn);
+    const gripTurn = (G * (1.3 - grassy * 0.4) * B.grip * (this.brake ? 1.7 : 1.08)) / Math.max(Math.abs(vf), 4);
+    const wantRate = clamp((vf * Math.tan(-this.steer)) / this.wb, -gripTurn, gripTurn);
     this.yawRateG += (wantRate - this.yawRateG) * Math.min(1, dt * 9);
     const yawRate = this.yawRateG;
     this.yaw += yawRate * dt;
 
     // lateral grip, limited: exceeding it makes the bike drift
     vs = v.dot(_s);
-    const grip = G * (1.3 - grassy * 0.4) * (this.brake ? 0.85 : 1);
+    const grip = G * (1.3 - grassy * 0.4) * B.grip * (this.brake ? 0.85 : 1);
     const dv = clamp(-vs, -grip * dt, grip * dt);
     v.addScaledVector(_s, dv);
     this.slip = Math.min(1, Math.abs(vs + dv) / 4);
@@ -240,7 +248,7 @@ export class BikePhysics {
     // bunny hop: hold to preload, release to pop
     if (inp.hop) this.preload = Math.min(1, this.preload + dt * 3);
     else if (this.preload > 0.25) {
-      v.addScaledVector(_n, 2.2 + this.preload * 2.4);
+      v.addScaledVector(_n, (2.2 + this.preload * 2.4) * B.hop);
       this.events.push({ type: 'hop' });
       this.preload = 0;
       p.addScaledVector(_n, 0.06);
@@ -295,8 +303,8 @@ export class BikePhysics {
     const p = this.pos;
     const fx = Math.sin(this.yaw);
     const fz = Math.cos(this.yaw);
-    const hf0 = tr.groundAt(p.x + fx * HALF_WB, p.z + fz * HALF_WB);
-    const hr0 = tr.groundAt(p.x - fx * HALF_WB, p.z - fz * HALF_WB);
+    const hf0 = tr.groundAt(p.x + fx * this.hwb, p.z + fz * this.hwb);
+    const hr0 = tr.groundAt(p.x - fx * this.hwb, p.z - fz * this.hwb);
     // a wheel hanging over a lip or gap isn't supported: it can't drop much
     // below the line through the other wheel and the centre
     let hf = hf0;
@@ -310,7 +318,7 @@ export class BikePhysics {
     }
     const hR = tr.groundAt(p.x - fz * 0.45, p.z + fx * 0.45);
     const hL = tr.groundAt(p.x + fz * 0.45, p.z - fx * 0.45);
-    const pitchG = Math.atan2(hr - hf, WHEELBASE);
+    const pitchG = Math.atan2(hr - hf, this.wb);
     const rollG = Math.atan2(hL - hR, 0.9) * 0.6;
     const rate = (pitchG - this.groundPitchPrev) / Math.max(dt, 1e-3);
     this.groundPitchRate += (clamp(rate, -6, 6) - this.groundPitchRate) * Math.min(1, dt * 12);
@@ -356,7 +364,7 @@ export class BikePhysics {
     // never turns steering into a spin or throttle into a nose dive
     const ctl = smoothstep(0.1, 0.3, this.airTime);
     const pin = inp.pitch * ctl;
-    if (pin) this.pitchRate += pin * 10 * dt;
+    if (pin) this.pitchRate += pin * this.spec.flip * dt;
     else {
       // assist: settle the bike parallel to whatever is underneath it
       const tr = this.track;
@@ -375,7 +383,7 @@ export class BikePhysics {
     }
     this.pitchRate = clamp(this.pitchRate, -5.8, 5.8);
     // spin
-    if (inp.steer && ctl > 0) this.yawRate += -inp.steer * 12 * dt * ctl;
+    if (inp.steer && ctl > 0) this.yawRate += -inp.steer * this.spec.spin * dt * ctl;
     else {
       const velYaw = Math.atan2(v.x, v.z);
       const err = wrap(velYaw - this.yaw);
@@ -405,7 +413,7 @@ export class BikePhysics {
     const h = tr.groundAt(p.x, p.z);
     // land as soon as either tyre (or the bash plate) meets the dirt, not
     // just when the bike's centre does, so a pitched landing can't sink in
-    _fw.set(0, 0, HALF_WB).applyQuaternion(this.quat);
+    _fw.set(0, 0, this.hwb).applyQuaternion(this.quat);
     const fy = p.y + this.chOff + _fw.y;
     const ry = p.y + this.chOff - _fw.y;
     // just after takeoff the ramp face can still be under the bike (the

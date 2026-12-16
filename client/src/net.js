@@ -40,8 +40,8 @@ export class Net {
     ws.onerror = () => {};
   }
 
-  setHello(name, color, number) {
-    this.hello = { t: 'hello', name, color, number };
+  setHello(name, color, number, bike) {
+    this.hello = { t: 'hello', name, color, number, bike };
     this.send(this.hello);
   }
 

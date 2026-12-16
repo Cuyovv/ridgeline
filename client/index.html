@@ -37,7 +37,7 @@
             <div class="trackno"><span class="label">No.</span><b id="trackNo">0000</b></div>
           </div>
           <div class="map">
-            <canvas id="topo" width="760" height="400"></canvas>
+            <canvas id="topo" width="760" height="310"></canvas>
             <div class="map-key mono">
               <span><i class="k-line"></i>Course</span>
               <span><i class="k-cp"></i>Gate</span>
@@ -56,6 +56,14 @@
         <section class="entry">
           <label class="field f-name"><span class="label">Rider</span><input id="inName" maxlength="16" autocomplete="off" spellcheck="false" /></label>
           <label class="field f-num"><span class="label">No.</span><input id="inNum" maxlength="3" inputmode="numeric" autocomplete="off" /></label>
+          <div class="field f-bike">
+            <span class="label">Bike <em id="bikeKind"></em></span>
+            <div id="bikes" class="bikes" role="radiogroup" aria-label="Bike"></div>
+            <div class="bike-info">
+              <p id="bikeBlurb"></p>
+              <dl id="bikeBars" class="bars mono"></dl>
+            </div>
+          </div>
           <div class="field f-kit"><span class="label">Kit <em id="kitName"></em></span><div id="kits" class="kits"></div></div>
         </section>
 

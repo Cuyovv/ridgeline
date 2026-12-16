@@ -30,6 +30,25 @@ FA = Vector((0, -0.76, 0.35))  # front axle
 RA = Vector((0, 0.72, 0.335))  # rear axle
 PIVOT = Vector((0, 0.115, 0.50))  # swingarm pivot
 HEAD = Vector((0, -0.73, 0.35)) + AX * ((0.95 - 0.35) / AX.z)  # head tube centre
+BAR = Vector((0, 0, 0))  # handlebar offset from the reference bike
+FS = Vector((0.13, 0.05, 0.44))  # countershaft sprocket
+OPT = {}
+FORK_D = 0.0  # fork clamps move with the head tube along the steering axis
+
+
+def configure(fa=(-0.76, 0.35), ra=(0.72, 0.335), pivot=(0.115, 0.50), head_z=0.95, bar=(0, 0, 0),
+              fs=(0.13, 0.05, 0.44), **opt):
+    """Set the chassis hard points for the next build (Blender coords: -Y forward)."""
+    global FA, RA, PIVOT, HEAD, BAR, FS, FORK_D
+    FA = Vector((0, fa[0], fa[1]))
+    RA = Vector((0, ra[0], ra[1]))
+    PIVOT = Vector((0, pivot[0], pivot[1]))
+    HEAD = FA + Vector((0, 0.03, 0)) + AX * ((head_z - FA.z) / AX.z)
+    BAR = Vector(bar)
+    FS = Vector(fs)
+    FORK_D = (head_z - FA.z) / AX.z - 0.60 / AX.z
+    OPT.clear()
+    OPT.update(opt)
 
 
 def fork_pt(t, side):
@@ -47,16 +66,16 @@ M = {}
 
 def make_mats():
     M.update(
-    plastic=mat("Plastic", "#ECE6D9", 0.42),
+    plastic=mat("Plastic", OPT.get("plastic", "#ECE6D9"), OPT.get("plastic_rough", 0.42)),
     accent=mat("PlasticAccent", "#E5531A", 0.40),
     plate=mat("Plate", "#F2EFE7", 0.5),
-    frame=mat("Frame", "#4A4E55", 0.35, 0.6),
+    frame=mat("Frame", OPT.get("frame", "#4A4E55"), 0.35, 0.6),
     alu=mat("Alloy", "#B9BCC0", 0.28, 1.0),
     dark=mat("DarkMetal", "#26282B", 0.45, 0.7),
     engine=mat("Engine", "#3A3C40", 0.55, 0.5),
     mag=mat("Magnesium", "#8C8571", 0.45, 0.7),
     rubber=mat("Tire", "#1C1B1A", 0.92),
-    seat=mat("Seat", "#1E1F21", 0.75),
+    seat=mat("Seat", OPT.get("seat", "#1E1F21"), 0.75),
     chrome=mat("Chrome", "#E2E4E6", 0.12, 1.0),
     gold=mat("FootTube", "#C8A452", 0.3, 1.0),
     header=mat("Header", "#7A5F48", 0.32, 1.0),
@@ -65,6 +84,10 @@ def make_mats():
     sprocket=mat("Sprocket", "#D2761E", 0.35, 0.9),
     disc=mat("Disc", "#A9ACB0", 0.35, 1.0),
     radiator=mat("Radiator", "#5B5F64", 0.5, 0.8),
+    lens=mat("Lens", "#DCE4E8", 0.08, 0.2, emit="#B8C6CC"),
+    tail=mat("TailLens", "#B3221B", 0.15, 0.1, emit="#5A0E0A"),
+    hv=mat("HVCable", "#E0731C", 0.5),
+    battery=mat("Battery", "#2E3034", 0.5, 0.35),
     )
 
 
@@ -220,8 +243,7 @@ def wheel(name, rim_r, tire_r, front):
 
 
 # ================================================================= BODY
-def build_body():
-    P = []
+def body_frame(P):
     # --- frame: twin spar + cradle ------------------------------------
     head = cyl("headtube", 0.034, 0.20, loc=HEAD, rot=axis_rot(), verts=20, m=M["frame"])
     smooth(head, 40)
@@ -247,6 +269,8 @@ def build_body():
         P.append(box("pegmount", (0.05, 0.06, 0.05), loc=(s * 0.12, 0.06, 0.41), bev=0.008, m=M["frame"]))
     P.append(tube("cross", [(-0.10, 0.05, 0.87), (0.10, 0.05, 0.87)], 0.012, M["frame"], smooth_path=False))
 
+
+def body_engine(P):
     # --- engine --------------------------------------------------------
     case = box("case", (0.21, 0.38, 0.27), loc=(0, -0.08, 0.47), bev=0.045, segs=3, m=M["engine"])
     smooth(case, 50)
@@ -274,6 +298,8 @@ def build_body():
     # throttle body / airbox (mostly hidden)
     P.append(box("airbox", (0.20, 0.30, 0.20), loc=(0, 0.28, 0.80), bev=0.03, m=M["dark"]))
 
+
+def body_radiators(P):
     # --- radiators -------------------------------------------------------
     for s in (-1, 1):
         r = box("rad", (0.045, 0.17, 0.24), loc=(s * 0.11, -0.33, 0.79), rot=(0, 0, s * 0.25), bev=0.006, m=M["radiator"])
@@ -281,8 +307,10 @@ def build_body():
         for k in range(7):
             P.append(box("louvre", (0.05, 0.16, 0.006), loc=(s * 0.118, -0.33, 0.69 + k * 0.032), rot=(0, 0, s * 0.25), m=M["dark"]))
 
+
+def body_exhaust(P):
     # --- exhaust -------------------------------------------------------
-    port = cyl_c + Vector((0, -0.09, 0.02))
+    port = Vector((0, -0.17, 0.69)) + Vector((0, -0.09, 0.02))
     hdr = [port, (0, -0.37, 0.62), (-0.04, -0.40, 0.48), (-0.13, -0.30, 0.44), (-0.175, -0.10, 0.53),
            (-0.185, 0.12, 0.64), (-0.205, 0.32, 0.745)]
     P.append(tube("header", hdr, 0.025, M["header"], res=4))
@@ -301,6 +329,8 @@ def build_body():
     for f in (0.25, 0.75):
         P.append(cyl("clamp", 0.061, 0.016, loc=s0 + d * f, rot=align_rot(d), verts=20, m=M["dark"]))
 
+
+def body_shock(P):
     # --- rear shock -------------------------------------------------------
     st, sb = Vector((0, 0.04, 0.86)), Vector((0, 0.21, 0.44))
     sd = sb - st
@@ -320,6 +350,8 @@ def build_body():
     # linkage
     P.append(box("link", (0.06, 0.18, 0.04), loc=(0, 0.20, 0.39), rot=(math.radians(-25), 0, 0), bev=0.01, m=M["dark"]))
 
+
+def body_plastics(P):
     # --- bodywork ------------------------------------------------------
     # fuel tank (lofted, sits between the shrouds)
     secs = []
@@ -348,6 +380,8 @@ def build_body():
         P.append(profile_plate("sidetrim", [(0.30, 0.68), (0.62, 0.93), (0.64, 0.90), (0.34, 0.655)],
                                lambda a, b, s=s: Vector((s * (0.131 + (a - 0.1) * 0.03), a, b)), (s, 0, 0), 0.008, M["accent"]))
 
+
+def body_tail(P):
     # seat
     secs = []
     for y, w, top in [(-0.10, 0.12, 1.005), (-0.02, 0.19, 1.005), (0.15, 0.23, 0.995), (0.40, 0.235, 0.99),
@@ -365,64 +399,109 @@ def build_body():
     smooth(rf, 40)
     P.append(rf)
 
-    body = join(P, "BodyMesh")
-    return body
+
+def build_body():
+    P = []
+    for part in (body_frame, body_engine, body_radiators, body_exhaust, body_shock, body_plastics, body_tail):
+        part(P)
+    return join(P, "BodyMesh")
 
 
 # ================================================================= STEER
+def build_bar():
+    """Handlebar, controls and guards at the reference position (moved by BAR)."""
+    S = []
+    style = OPT.get("barstyle", "mx")
+    for s in (-1, 1):
+        S.append(box("barclamp", (0.04, 0.05, 0.04), loc=(s * 0.045, -0.404, 1.105), bev=0.008, m=M["alu"]))
+    wide = 1.08 if style == "trail" else 1.0
+    bar_pts = [(-0.41 * wide, -0.315, 1.175), (-0.26, -0.345, 1.16), (-0.12, -0.37, 1.13), (0, -0.375, 1.125),
+               (0.12, -0.37, 1.13), (0.26, -0.345, 1.16), (0.41 * wide, -0.315, 1.175)]
+    S.append(tube("bar", bar_pts, 0.0145, M["dark"] if style == "trail" else M["alu"], res=3))
+    if style != "trail":
+        pad = box("barpad", (0.20, 0.05, 0.05), loc=(0, -0.372, 1.15), bev=0.02, segs=3, m=M["accent"])
+        smooth(pad, 60)
+        S.append(pad)
+    for s in (-1, 1):
+        gx = 0.355 * (1.06 if style == "trail" else 1)
+        g = cyl("grip", 0.019, 0.125, loc=(s * gx, -0.32, 1.171), rot=(0, math.pi / 2, math.radians(s * 9)), verts=14, m=M["seat"])
+        smooth(g, 60)
+        S.append(g)
+        S.append(cyl("bar_end", 0.02, 0.012, loc=(s * (gx + 0.066), -0.313, 1.176), rot=(0, math.pi / 2, 0), verts=12, m=M["dark"]))
+        S.append(box("perch", (0.04, 0.04, 0.035), loc=(s * 0.24, -0.35, 1.165), bev=0.008, m=M["dark"]))
+        lever = tube("lever", [(s * 0.23, -0.37, 1.17), (s * 0.30, -0.40, 1.155), (s * 0.38, -0.385, 1.145)], 0.007, M["alu"])
+        S.append(lever)
+        guard = OPT.get("guards", "open")
+        if guard == "open":
+            S.append(box("handguard", (0.09, 0.05, 0.035), loc=(s * 0.40, -0.36, 1.18), rot=(0, 0, s * -0.3), bev=0.012, m=M["plastic"]))
+        elif guard == "wrap":
+            # alloy backbone from the bar clamp to the bar end, plastic shield over it
+            S.append(tube("guardbone", [(s * 0.17, -0.36, 1.145), (s * 0.26, -0.47, 1.16), (s * 0.40, -0.45, 1.175), (s * 0.44, -0.33, 1.176)],
+                          0.009, M["alu"], res=4))
+            sh = [(0.0, 0.0), (0.20, -0.012), (0.22, 0.05), (0.15, 0.085), (0.03, 0.06)]
+            S.append(profile_plate("guardshield", sh, lambda a, b, s=s: Vector((s * (0.21 + a), -0.47 + a * 0.12, 1.135 + b)),
+                                   (0, -1, 0.2), 0.008, M["plastic"]))
+    S.append(box("mastercyl", (0.05, 0.035, 0.04), loc=(-0.20, -0.35, 1.185), bev=0.01, m=M["dark"]))
+    if OPT.get("dash"):
+        d = box("dash", (0.10, 0.03, 0.065), loc=(0, -0.335, 1.20), rot=(math.radians(-35), 0, 0), bev=0.012, m=M["dark"])
+        S.append(d)
+        S.append(box("screen", (0.075, 0.004, 0.045), loc=(0, -0.352, 1.204), rot=(math.radians(-35), 0, 0), m=M["lens"]))
+    for o in S:
+        o.data.transform(Matrix.Translation(BAR))
+    return S
+
+
 def build_steer():
     S = []
     # triple clamps
-    for t, h in ((0.80, 0.036), (0.60, 0.042)):
+    for t, h in ((0.80 + FORK_D, 0.036), (0.60 + FORK_D, 0.042)):
         c = fork_pt(t, 0) + Vector((0, 0.012, 0))
         S.append(box("clamp", (0.25, 0.085, h), loc=c, rot=axis_rot(), bev=0.016, segs=3, m=M["alu"]))
         for s in (-1, 1):
             S.append(box("pinch", (0.03, 0.03, h * 0.9), loc=fork_pt(t, s) + Vector((s * 0.034, 0.02, 0)), rot=axis_rot(), bev=0.005, m=M["alu"]))
     # outer fork tubes (upside-down fork)
     for s in (-1, 1):
-        a, b = fork_pt(0.83, s), fork_pt(0.34, s)
+        a, b = fork_pt(0.83 + FORK_D, s), fork_pt(0.34, s)
         c = cyl("outer", 0.029, (a - b).length, loc=(a + b) / 2, rot=axis_rot(), verts=20, m=M["dark"])
         smooth(c, 40)
         S.append(c)
-        S.append(cyl("cap", 0.022, 0.03, loc=fork_pt(0.845, s), rot=axis_rot(), verts=14, m=M["sprocket"]))
+        S.append(cyl("cap", 0.022, 0.03, loc=fork_pt(0.845 + FORK_D, s), rot=axis_rot(), verts=14, m=M["sprocket"]))
         S.append(cyl("guard_ring", 0.031, 0.02, loc=fork_pt(0.35, s), rot=axis_rot(), verts=20, m=M["alu"]))
-    # handlebar
-    bar = []
-    for s in (-1, 1):
-        S.append(box("barclamp", (0.04, 0.05, 0.04), loc=(s * 0.045, HEAD.y + 0.02, 1.105), bev=0.008, m=M["alu"]))
-    bar_pts = [(-0.41, -0.315, 1.175), (-0.26, -0.345, 1.16), (-0.12, -0.37, 1.13), (0, -0.375, 1.125),
-               (0.12, -0.37, 1.13), (0.26, -0.345, 1.16), (0.41, -0.315, 1.175)]
-    S.append(tube("bar", bar_pts, 0.0145, M["alu"], res=3))
-    pad = box("barpad", (0.20, 0.05, 0.05), loc=(0, -0.372, 1.15), bev=0.02, segs=3, m=M["accent"])
-    smooth(pad, 60)
-    S.append(pad)
-    for s in (-1, 1):
-        g = cyl("grip", 0.019, 0.125, loc=(s * 0.355, -0.32, 1.171), rot=(0, math.pi / 2, math.radians(s * 9)), verts=14, m=M["seat"])
-        smooth(g, 60)
-        S.append(g)
-        S.append(cyl("bar_end", 0.02, 0.012, loc=(s * 0.421, -0.313, 1.176), rot=(0, math.pi / 2, 0), verts=12, m=M["dark"]))
-        S.append(box("perch", (0.04, 0.04, 0.035), loc=(s * 0.24, -0.35, 1.165), bev=0.008, m=M["dark"]))
-        lever = tube("lever", [(s * 0.23, -0.37, 1.17), (s * 0.30, -0.40, 1.155), (s * 0.38, -0.385, 1.145)], 0.007, M["alu"])
-        S.append(lever)
-        S.append(box("handguard", (0.09, 0.05, 0.035), loc=(s * 0.40, -0.36, 1.18), rot=(0, 0, s * -0.3), bev=0.012, m=M["plastic"]))
-    S.append(box("mastercyl", (0.05, 0.035, 0.04), loc=(-0.20, -0.35, 1.185), bev=0.01, m=M["dark"]))
+    # bar risers between the top clamp and the bar
+    top = fork_pt(0.80 + FORK_D, 0) + Vector((0, 0.012, 0.02))
+    bar_c = Vector((0, -0.404, 1.085)) + BAR
+    if (bar_c - top).length > 0.03:
+        for s in (-1, 1):
+            S.append(tube("riser", [top + Vector((s * 0.045, 0, 0)), bar_c + Vector((s * 0.045, 0, 0))], 0.014, M["alu"], smooth_path=False))
+    S += build_bar()
 
     # front fender (mounted to lower clamp, does not move with suspension)
-    fender = arc_plate("ffender", (0, FA.y + 0.04, 0.05), 0.75, 57, 112, 0.15, 0.012, segs=22,
+    fender = arc_plate("ffender", (0, FA.y + 0.04, FA.z - 0.30), 0.75, 57, 112, 0.15, 0.012, segs=22,
                        taper=lambda t: (0.78 + 0.22 * math.sin(math.pi * min(1, t * 1.6))) * (1 - 0.28 * t), m=M["plastic"])
     smooth(fender, 50)
     S.append(fender)
-    S.append(box("fendermount", (0.10, 0.06, 0.02), loc=fork_pt(0.585, 0) + Vector((0, -0.02, -0.04)), rot=axis_rot(), m=M["dark"]))
+    S.append(box("fendermount", (0.10, 0.06, 0.02), loc=fork_pt(0.585 + FORK_D, 0) + Vector((0, -0.02, -0.04)), rot=axis_rot(), m=M["dark"]))
 
-    # front number plate
-    plate_pts = [(-0.125, -0.08), (0.125, -0.08), (0.13, 0.08), (0.08, 0.13), (-0.08, 0.13), (-0.13, 0.08)]
-    pc = fork_pt(0.72, 0) + Vector((0, -0.085, 0))
     fwd = Vector((0, -math.cos(RAKE), math.sin(RAKE)))  # plate normal, perpendicular to fork axis
-
-    def plate3d(a, b):
-        return pc + Vector((a, 0, 0)) + AX * b
-
-    S.append(profile_plate("frontplate", plate_pts, plate3d, fwd, 0.010, M["plate"]))
+    front = OPT.get("front", "plate")
+    if front == "plate":
+        plate_pts = [(-0.125, -0.08), (0.125, -0.08), (0.13, 0.08), (0.08, 0.13), (-0.08, 0.13), (-0.13, 0.08)]
+        pc = fork_pt(0.72 + FORK_D, 0) + Vector((0, -0.085, 0))
+        S.append(profile_plate("frontplate", plate_pts, lambda a, b: pc + Vector((a, 0, 0)) + AX * b, fwd, 0.010, M["plate"]))
+    elif front == "headlight":
+        # enduro mask: plastic cowl around a twin-LED headlight
+        ms = OPT.get("mask_scale", 1.0)
+        mask = [(a * ms, b * ms) for a, b in [(-0.12, -0.10), (0.12, -0.10), (0.145, 0.02), (0.11, 0.15), (0.0, 0.18), (-0.11, 0.15), (-0.145, 0.02)]]
+        pc = fork_pt(0.70 + FORK_D * 0.8, 0) + Vector((0, -0.09, 0))
+        S.append(profile_plate("mask", mask, lambda a, b: pc + Vector((a, 0, 0)) + AX * b, fwd, 0.012, M["plastic"]))
+        S.append(profile_plate("maskband", [(a * ms, b * ms) for a, b in [(-0.12, -0.10), (0.12, -0.10), (0.13, -0.05), (-0.13, -0.05)]],
+                               lambda a, b: pc + fwd * 0.004 + Vector((a, 0, 0)) + AX * b, fwd, 0.004, M["accent"]))
+        for s in (-1, 1):
+            lc = pc + fwd * 0.006 + Vector((s * 0.045 * ms, 0, 0)) + AX * 0.035 * ms
+            bez = box("bezel", (0.075 * ms, 0.075 * ms, 0.03), loc=lc - fwd * 0.004, rot=axis_rot(), bev=0.014, m=M["dark"])
+            S.append(bez)
+            ln = cyl("lens", 0.029 * ms, 0.012, loc=lc + fwd * 0.012, rot=align_rot(fwd), verts=20, m=M["lens"])
+            S.append(ln)
     return join(S, "SteerMesh")
 
 
@@ -457,10 +536,11 @@ def build_swingarm():
     W.append(cyl("pivotbolt", 0.016, 0.27, loc=PIVOT, rot=(0, math.pi / 2, 0), verts=12, m=M["dark"]))
     W.append(cyl("raxle", 0.012, 0.26, loc=RA, rot=(0, math.pi / 2, 0), verts=10, m=M["alu"]))
     # chain (left side, +X)
-    fs = Vector((0.13, 0.05, 0.44))
-    for dz_f, dz_r in ((0.040, 0.100), (-0.040, -0.100)):
+    fs = FS
+    rr = OPT.get("rear_sprocket", 0.100)
+    for dz_f, dz_r in ((0.040, rr), (-0.040, -rr)):
         a = fs + Vector((0, 0, dz_f))
-        b = Vector((0.13, RA.y, RA.z + dz_r))
+        b = Vector((fs.x, RA.y, RA.z + dz_r))
         c = box("chain", (0.012, (b - a).length, 0.012), loc=(a + b) / 2,
                 rot=(math.atan2(b.z - a.z, b.y - a.y), 0, 0), m=M["dark"])
         W.append(c)
@@ -476,38 +556,39 @@ def empty(name, loc):
     return link(e)
 
 
-def main(out):
+def main(out, body=None, wheels=(0.268, 0.352, 0.230, 0.336), peg=(0.18, 0.055, 0.41), seat=(0.20, 0.99), swingarm=None):
     reset()
     make_mats()
     root = empty("Bike", (0, 0, 0))
-    body = build_body()
-    parent_keep(body, root)
+    bm = (body or build_body)()
+    parent_keep(bm, root)
 
     steer = empty("Steer", HEAD)
     parent_keep(steer, root)
     sm = build_steer()
     parent_keep(sm, steer)
+    gx = 0.355 * (1.06 if OPT.get("barstyle") == "trail" else 1)
     for nm, s in (("GripL", 1), ("GripR", -1)):
-        parent_keep(empty(nm, (s * 0.355, -0.322, 1.171)), steer)
+        parent_keep(empty(nm, Vector((s * gx, -0.322, 1.171)) + BAR), steer)
     fl = empty("ForkLower", FA)
     parent_keep(fl, steer)
     flm = build_fork_lower()
     parent_keep(flm, fl)
-    fw = wheel("FrontWheel", 0.268, 0.352, True)
+    fw = wheel("FrontWheel", wheels[0], wheels[1], True)
     fw.location = FA
     parent_keep(fw, fl)
 
     sw = empty("Swingarm", PIVOT)
     parent_keep(sw, root)
-    swm = build_swingarm()
+    swm = (swingarm or build_swingarm)()
     parent_keep(swm, sw)
-    rw = wheel("RearWheel", 0.230, 0.336, False)
+    rw = wheel("RearWheel", wheels[2], wheels[3], False)
     rw.location = RA
     parent_keep(rw, sw)
 
     for nm, s in (("PegL", 1), ("PegR", -1)):
-        parent_keep(empty(nm, (s * 0.18, 0.055, 0.41)), root)
-    parent_keep(empty("SeatPt", (0, 0.20, 0.99)), root)
+        parent_keep(empty(nm, (s * peg[0], peg[1], peg[2])), root)
+    parent_keep(empty("SeatPt", (0, seat[0], seat[1])), root)
 
     export(out)
     tris = 0
@@ -515,7 +596,7 @@ def main(out):
         if o.type == "MESH":
             o.data.calc_loop_triangles()
             tris += len(o.data.loop_triangles)
-    print("bike tris:", tris)
+    print(os.path.basename(out), "tris:", tris)
 
 
 if __name__ == "__main__":

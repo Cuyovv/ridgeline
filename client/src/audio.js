@@ -1,4 +1,5 @@
-// Synthesised single-cylinder four-stroke + wind + tyre noise. No samples.
+// Synthesised engines (four-stroke thump, two-stroke ring, electric whine)
+// plus wind and tyre noise. No samples.
 import { clamp } from './noise.js';
 
 export class EngineAudio {
@@ -6,6 +7,18 @@ export class EngineAudio {
     this.ctx = null;
     this.enabled = true;
     this.rpm = 0.2;
+    this.voice = '4t';
+  }
+
+  // '4t' | '4t-big' | '2t' | 'ev' | 'ev-light'
+  setVoice(v) {
+    this.voice = v || '4t';
+    if (!this.ctx) return;
+    const ev = this.voice.startsWith('ev');
+    const t = this.ctx.currentTime;
+    this.amDepth.gain.setTargetAtTime(this.voice === '2t' ? 0.12 : this.voice === '4t-big' ? 0.6 : 0.45, t, 0.05);
+    if (ev) this.engineGain.gain.setTargetAtTime(0, t, 0.05);
+    else this.evGain.gain.setTargetAtTime(0, t, 0.05);
   }
 
   start() {
@@ -42,7 +55,7 @@ export class EngineAudio {
     // "thump": amplitude modulation at the firing frequency
     this.am = ctx.createOscillator();
     this.am.type = 'sine';
-    const amDepth = ctx.createGain();
+    const amDepth = (this.amDepth = ctx.createGain());
     amDepth.gain.value = 0.45;
     const amBase = ctx.createGain();
     amBase.gain.value = 0.6;
@@ -50,6 +63,30 @@ export class EngineAudio {
     this.o1.connect(g1).connect(shaper);
     this.o2.connect(g2).connect(shaper);
     shaper.connect(amBase).connect(this.lp).connect(eg).connect(master);
+
+    // electric drive: motor tone + inverter whine, both tied to wheel speed
+    this.evGain = ctx.createGain();
+    this.evGain.gain.value = 0;
+    const evLp = (this.evLp = ctx.createBiquadFilter());
+    evLp.type = 'lowpass';
+    evLp.frequency.value = 2400;
+    this.ev1 = ctx.createOscillator();
+    this.ev1.type = 'sine';
+    this.ev2 = ctx.createOscillator();
+    this.ev2.type = 'triangle';
+    this.ev3 = ctx.createOscillator();
+    this.ev3.type = 'sawtooth';
+    const e1 = ctx.createGain();
+    e1.gain.value = 0.7;
+    const e2 = ctx.createGain();
+    e2.gain.value = 0.22;
+    const e3 = ctx.createGain();
+    e3.gain.value = 0.05;
+    this.ev1.connect(e1).connect(evLp);
+    this.ev2.connect(e2).connect(evLp);
+    this.ev3.connect(e3).connect(evLp);
+    evLp.connect(this.evGain).connect(master);
+    for (const o of [this.ev1, this.ev2, this.ev3]) o.start();
 
     // noise sources
     const buf = ctx.createBuffer(1, ctx.sampleRate * 2, ctx.sampleRate);
@@ -78,6 +115,7 @@ export class EngineAudio {
     this.buf = buf;
     for (const o of [this.o1, this.o2, this.am]) o.start();
     master.gain.setTargetAtTime(0.5, ctx.currentTime, 0.4);
+    this.setVoice(this.voice);
   }
 
   setEnabled(on) {
@@ -99,12 +137,30 @@ export class EngineAudio {
     target = Math.max(target, 0.18 + phys.throttle * 0.25);
     if (!active || phys.bailed) target = 0.15;
     this.rpm += (target - this.rpm) * Math.min(1, dt * (target > this.rpm ? 7 : 4));
-    const f = 26 + this.rpm * 86; // firing frequency in Hz
-    this.o1.frequency.setTargetAtTime(f, t, 0.03);
-    this.o2.frequency.setTargetAtTime(f * 0.5, t, 0.03);
-    this.am.frequency.setTargetAtTime(f * 0.5, t, 0.03);
-    this.lp.frequency.setTargetAtTime(380 + phys.throttle * 1900 + this.rpm * 900, t, 0.05);
-    this.engineGain.gain.setTargetAtTime((phys.bailed ? 0.05 : 0.14 + phys.throttle * 0.12) * (active ? 1 : 0.4), t, 0.08);
+    const v = this.voice;
+    if (v.startsWith('ev')) {
+      // direct drive: the pitch follows the wheel, no gears
+      const light = v === 'ev-light';
+      const wheel = !active || phys.bailed ? 0 : sp + (phys.grounded ? 0 : phys.throttle * 8);
+      this.evW = (this.evW ?? 0) + (wheel - (this.evW ?? 0)) * Math.min(1, dt * 6);
+      const f = (light ? 95 : 70) + this.evW * (light ? 46 : 36);
+      this.ev1.frequency.setTargetAtTime(f, t, 0.03);
+      this.ev2.frequency.setTargetAtTime(f * 3.01, t, 0.03);
+      this.ev3.frequency.setTargetAtTime(f * 7.02, t, 0.03);
+      this.evLp.frequency.setTargetAtTime(1200 + phys.throttle * 2600, t, 0.05);
+      const g = (phys.bailed ? 0 : 0.03 + phys.throttle * 0.1 + Math.min(1, this.evW / 25) * 0.05) * (active ? 1 : 0.4);
+      this.evGain.gain.setTargetAtTime(g, t, 0.06);
+      this.engineGain.gain.setTargetAtTime(0, t, 0.05);
+    } else {
+      // a two-stroke fires every revolution and revs higher; a big four-stroke lopes
+      const mul = v === '2t' ? 2.1 : v === '4t-big' ? 0.82 : 1;
+      const f = (26 + this.rpm * 86) * mul; // firing frequency in Hz
+      this.o1.frequency.setTargetAtTime(f, t, 0.03);
+      this.o2.frequency.setTargetAtTime(f * 0.5, t, 0.03);
+      this.am.frequency.setTargetAtTime(f * 0.5, t, 0.03);
+      this.lp.frequency.setTargetAtTime((380 + phys.throttle * 1900 + this.rpm * 900) * (v === '2t' ? 1.5 : 1), t, 0.05);
+      this.engineGain.gain.setTargetAtTime((phys.bailed ? 0.05 : 0.14 + phys.throttle * 0.12) * (active ? 1 : 0.4) * (v === '2t' ? 0.85 : 1), t, 0.08);
+    }
     this.wind.g.gain.setTargetAtTime(clamp(sp / 30, 0, 1) ** 2 * 0.35, t, 0.1);
     this.wind.fl.frequency.setTargetAtTime(500 + sp * 25, t, 0.1);
     this.tyre.g.gain.setTargetAtTime(phys.grounded ? clamp(sp / 20, 0, 1) * (0.35 + phys.slip * 0.6) : 0, t, 0.05);

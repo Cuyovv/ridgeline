@@ -3,6 +3,7 @@
 import * as THREE from 'three';
 import { clamp } from './noise.js';
 import { kitMaterial } from './assets.js';
+import { bikeById } from './bikes.js';
 
 export const KITS = [
   { name: 'Signal', a: '#E5531A', b: '#1E2023' },
@@ -77,11 +78,15 @@ function aim(obj, from, to, pole) {
 }
 
 export class BikeView {
-  constructor(assets, { kit = 0, number = 27 } = {}) {
+  constructor(assets, { kit = 0, number = 27, bike = 'ridge' } = {}) {
+    // fall back to a loaded bike while the wanted one downloads
+    const spec = bikeById(assets.bikes[bike] ? bike : Object.keys(assets.bikes)[0]);
+    this.spec = spec;
+    this.bikeId = spec.id;
     this.root = new THREE.Group(); // world transform = physics pose
     this.body = new THREE.Group(); // suspension offset inside root
     this.root.add(this.body);
-    this.bike = assets.bike.clone(true);
+    this.bike = assets.bikes[spec.id].clone(true);
     this.body.add(this.bike);
     this.rider = new THREE.Group();
     this.body.add(this.rider);
@@ -99,6 +104,9 @@ export class BikeView {
     const local = (o) => this.bike.worldToLocal(o.getWorldPosition(new THREE.Vector3()));
     this.pegL = local(get('PegL'));
     this.pegR = local(get('PegR'));
+    // the rider sits relative to the seat; the reference bike's seat is at y 0.99, z -0.2
+    this.seat = local(get('SeatPt'));
+    this.armLen = Math.abs(this.rearWheel.position.z); // horizontal reach: travel / reach = angle
 
     // rider: flatten the jointed parts into the rider group
     const src = assets.rider.clone(true);
@@ -207,8 +215,8 @@ export class BikeView {
     const T = this._tmp;
     // wheels + suspension
     const r = a.speed * dt;
-    this.spinF += r / 0.352;
-    this.spinR += r / 0.336;
+    this.spinF += r / this.spec.wheels[0];
+    this.spinR += r / this.spec.wheels[1];
     this.frontWheel.rotation.x = this.spinF;
     this.rearWheel.rotation.x = this.spinR;
     this.steerNode.quaternion.setFromAxisAngle(STEER_AXIS, -a.steer * 1.4);
@@ -217,7 +225,7 @@ export class BikeView {
     const cf = (clamp(a.compF, -0.35, 1) * 0.15) / 0.89; // along the raked fork
     const cr = clamp(a.compR, -0.35, 1) * 0.15;
     this.forkLower.position.copy(this.forkRest).addScaledVector(STEER_AXIS, cf);
-    this.swingarm.rotation.x = cr / 0.605;
+    this.swingarm.rotation.x = cr / this.armLen;
     this.body.position.y = 0;
 
     // rider body targets (bike-local space)
@@ -230,7 +238,7 @@ export class BikeView {
     P.side += (-a.steer * 0.12 - P.side) * k;
     const sup = clamp(a.superman || 0, 0, 1);
 
-    const pel = T.pelvis.set(P.side, 1.13 - P.crouch + sup * 0.18, -0.11 + P.fore - sup * 0.22);
+    const pel = T.pelvis.set(P.side, this.seat.y + 0.14 - P.crouch + sup * 0.18, this.seat.z + 0.09 + P.fore - sup * 0.22);
     const lean = 0.5 + a.throttle * 0.12 + P.crouch * 0.8 + sup * 0.75;
     T.pelvisQ.setFromAxisAngle(X, lean * 0.55);
     T.torsoQ.setFromAxisAngle(X, lean);

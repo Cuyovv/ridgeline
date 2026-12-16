@@ -98,7 +98,7 @@ function broadcast(room, msg, exceptId) {
 }
 
 function publicPlayer(p) {
-  return { id: p.id, name: p.name, color: p.color, number: p.number };
+  return { id: p.id, name: p.name, color: p.color, number: p.number, bike: p.bike };
 }
 
 const clean = (s, n) =>
@@ -143,6 +143,7 @@ wss.on('connection', (ws, req) => {
     name: 'Rider',
     color: 0,
     number: 0,
+    bike: 'ridge',
     state: null,
     joined: false,
     msgCount: 0,
@@ -164,6 +165,7 @@ wss.on('connection', (ws, req) => {
         p.name = clean(m.name, 16) || 'Rider';
         p.color = Math.max(0, Math.min(7, m.color | 0));
         p.number = Math.max(0, Math.min(999, m.number | 0));
+        p.bike = typeof m.bike === 'string' && /^[a-z]{1,12}$/.test(m.bike) ? m.bike : 'ridge';
         if (!p.joined) {
           p.joined = true;
           room.players.set(p.id, p);
@@ -202,7 +204,7 @@ wss.on('connection', (ws, req) => {
         const prev = list.find((e) => e.name === p.name);
         if (!prev || m.time < prev.time) {
           if (prev) list.splice(list.indexOf(prev), 1);
-          list.push({ name: p.name, time: Math.round(m.time * 1000) / 1000, color: p.color, number: p.number, rep: m.rep | 0 });
+          list.push({ name: p.name, time: Math.round(m.time * 1000) / 1000, color: p.color, number: p.number, bike: p.bike, rep: m.rep | 0 });
           list.sort((a, b) => a.time - b.time);
           list.length = Math.min(list.length, 20);
           room.boards.set(room.seed, list);

@@ -1,4 +1,5 @@
 import { KITS } from './bikeview.js';
+import { bikeBars, bikeById } from './bikes.js';
 import { smoothstep } from './noise.js';
 
 const $ = (id) => document.getElementById(id);
@@ -202,7 +203,7 @@ export class UI {
   constructor() {
     this.el = {};
     for (const id of ['loading', 'loadBar', 'loadMsg', 'menu', 'hud', 'pause', 'finish', 'trackName', 'trackNo', 'stLen', 'stDrop', 'stFeat', 'stGates',
-      'topo', 'inName', 'inNum', 'kits', 'kitName', 'btnRide', 'netDot', 'roomLabel', 'btnReroll', 'btnInvite', 'boardList', 'riderList', 'onlineCount',
+      'topo', 'inName', 'inNum', 'kits', 'kitName', 'bikes', 'bikeKind', 'bikeBlurb', 'bikeBars', 'btnRide', 'netDot', 'roomLabel', 'btnReroll', 'btnInvite', 'boardList', 'riderList', 'onlineCount',
       'hTime', 'hSplit', 'hCp', 'hProfile', 'hRep', 'hSpeed', 'hTicks', 'hChain', 'hChainPts', 'hMult', 'hTricks', 'hChainBar', 'hFeed', 'hChat', 'chatIn',
       'bail', 'bailReason', 'banner', 'pauseTrack', 'camName', 'soundName', 'gfxName', 'fTrack', 'fTime', 'fNote', 'fSplits', 'fRep', 'fPos', 'fBails', 'btnAgain', 'btnFinMenu', 'mastRoom']) {
       this.el[id] = $(id);
@@ -222,6 +223,42 @@ export class UI {
   show(name) {
     for (const s of ['loading', 'menu', 'hud', 'pause', 'finish']) this.el[s].hidden = true;
     for (const s of name.split(' ')) this.el[s].hidden = false;
+  }
+
+  setupBikes(list, current, onPick) {
+    this.bikeList = list;
+    const box = this.el.bikes;
+    box.innerHTML = '';
+    for (const b of list) {
+      const btn = document.createElement('button');
+      btn.setAttribute('role', 'radio');
+      btn.dataset.id = b.id;
+      const ev = b.sound.startsWith('ev');
+      btn.innerHTML = `<b>${b.name}</b><small${ev ? ' class="ev"' : ''}>${ev ? 'Electric' : b.sound === '2t' ? '2-stroke' : '4-stroke'}</small>`;
+      btn.title = `${b.name} · ${b.kind}`;
+      btn.onclick = () => {
+        if (b.id === this.bikeId) return;
+        this.pickBike(b.id);
+        onPick(b.id);
+      };
+      box.appendChild(btn);
+    }
+    this.pickBike(current);
+  }
+
+  pickBike(id) {
+    const b = this.bikeList.find((x) => x.id === id) || this.bikeList[0];
+    this.bikeId = b.id;
+    for (const c of this.el.bikes.children) c.setAttribute('aria-checked', String(c.dataset.id === b.id));
+    this.el.bikeKind.textContent = b.kind;
+    this.el.bikeBlurb.textContent = b.blurb;
+    this.el.bikeBars.innerHTML = bikeBars(b)
+      .map(([k, n]) => `<dt>${k}</dt><dd>${'<i class="on"></i>'.repeat(n)}${'<i></i>'.repeat(5 - n)}</dd>`)
+      .join('');
+  }
+
+  bikeBusy(on) {
+    this.el.bikes.classList.toggle('busy', on);
   }
 
   setupKits(kit, onPick) {
@@ -316,7 +353,7 @@ export class UI {
       .slice(0, 10)
       .map(
         (e, i) =>
-          `<li${e.name === myName ? ' class="me"' : ''}><span class="pos">${String(i + 1).padStart(2, '0')}</span><i class="sw" style="background:${KITS[e.color % KITS.length].a}"></i><span>${esc(e.name)}</span><span class="t">${fmtTime(e.time)}</span></li>`,
+          `<li${e.name === myName ? ' class="me"' : ''}><span class="pos">${String(i + 1).padStart(2, '0')}</span><i class="sw" style="background:${KITS[e.color % KITS.length].a}"></i><span>${esc(e.name)}${e.bike ? ` <span class="bk">${bikeById(e.bike).name}</span>` : ''}</span><span class="t">${fmtTime(e.time)}</span></li>`,
       )
       .join('');
   }
@@ -325,7 +362,7 @@ export class UI {
     this.el.onlineCount.textContent = String(list.length);
     this.el.riderList.innerHTML = list.length
       ? list
-          .map((p) => `<li><i class="sw" style="background:${KITS[p.color % KITS.length].a}"></i><span>${esc(p.name)}${p.me ? ' <span class="n">(you)</span>' : ''}</span><span class="n">#${p.number}</span></li>`)
+          .map((p) => `<li><i class="sw" style="background:${KITS[p.color % KITS.length].a}"></i><span>${esc(p.name)}${p.me ? ' <span class="n">(you)</span>' : ''}</span><span class="n">${bikeById(p.bike).name} · #${p.number}</span></li>`)
           .join('')
       : '<li class="empty">Just you so far.</li>';
   }

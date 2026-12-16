@@ -2,9 +2,10 @@ import './style.css';
 import * as THREE from 'three';
 import { Track } from './track.js';
 import { buildTerrain, buildBackdrop, buildTape } from './terrain.js';
-import { loadAssets, buildProps, buildStructures, wind, setPropQuality } from './assets.js';
+import { loadAssets, buildProps, buildStructures, wind, setPropQuality, loadBike } from './assets.js';
 import { TIERS, guessTier } from './quality.js';
 import { BikeView, KITS } from './bikeview.js';
+import { BIKES, bikeById } from './bikes.js';
 import { BikePhysics } from './physics.js';
 import { ChaseCam, CAM_MODES } from './camera.js';
 import { buildSky, followSun, HAZE } from './sky.js';
@@ -77,6 +78,7 @@ const me = {
   name: store.get('name', `Rider ${Math.floor(Math.random() * 90 + 10)}`),
   number: store.get('num', Math.floor(Math.random() * 98 + 2)),
   kit: store.get('kit', Math.floor(Math.random() * KITS.length)),
+  bike: bikeById(store.get('bike', 'ridge')).id,
 };
 
 // Resolution follows the frame rate: on slower GPUs the render scale eases
@@ -219,16 +221,16 @@ const net = new Net(ROOM, {
     const r = remotes.get(m.player.id);
     if (!r) return;
     const kitChanged = r.info.color !== m.player.color || r.info.number !== m.player.number;
+    const bikeChanged = r.info.bike !== m.player.bike;
     r.info = m.player;
-    if (kitChanged) r.view.setKit(m.player.color, m.player.number);
+    if (bikeChanged) swapRemoteBike(m.player.id);
+    else if (kitChanged) r.view.setKit(m.player.color, m.player.number);
     refreshRiders();
   },
   leave(m) {
     const r = remotes.get(m.id);
     if (r) {
-      contactShadows.get(r.view)?.dispose();
-      contactShadows.delete(r.view);
-      r.view.dispose();
+      dropView(r.view);
       remotes.delete(m.id);
       refreshRiders();
     }
@@ -302,17 +304,65 @@ function refreshRiders() {
   netLabel();
 }
 
+function makeView(info) {
+  const v = new BikeView(assets, { kit: info.color, number: info.number, bike: info.bike });
+  v.ground = (x, z) => track?.groundAt(x, z) ?? 0;
+  scene.add(v.root);
+  return v;
+}
+
+function dropView(v) {
+  contactShadows.get(v)?.dispose();
+  contactShadows.delete(v);
+  v.dispose();
+}
+
 function addRemote(info) {
   if (remotes.has(info.id) || !assets) return;
-  const v = new BikeView(assets, { kit: info.color, number: info.number });
-  v.ground = (x, z) => track.groundAt(x, z);
-  scene.add(v.root);
+  const v = makeView(info);
   v.root.visible = false;
   remotes.set(info.id, { info, view: v, buf: [], z: 0 });
+  if (v.bikeId !== bikeById(info.bike).id) swapRemoteBike(info.id);
+}
+
+// a rider brought a bike we haven't downloaded yet, or switched bikes
+async function swapRemoteBike(id) {
+  const want = bikeById(remotes.get(id)?.info.bike).id;
+  await loadBike(assets, want).catch(() => null);
+  const r = remotes.get(id);
+  if (!r || bikeById(r.info.bike).id !== want || r.view.bikeId === want || r.view.tumble) return;
+  const vis = r.view.root.visible;
+  dropView(r.view);
+  r.view = makeView(r.info);
+  r.view.root.visible = vis;
+}
+
+async function setMyBike(id) {
+  const spec = bikeById(id);
+  me.bike = spec.id;
+  store.set('bike', spec.id);
+  ui.bikeBusy(true);
+  await loadBike(assets, spec.id).catch(() => null);
+  ui.bikeBusy(false);
+  if (!assets.bikes[spec.id]) {
+    // download failed: stay on the bike we have
+    me.bike = view.bikeId;
+    store.set('bike', me.bike);
+    ui.pickBike(me.bike);
+    return;
+  }
+  if (me.bike !== spec.id) return;
+  if (view.tumble) view.endTumble();
+  dropView(view);
+  view = makeView({ color: me.kit, number: me.number, bike: me.bike });
+  phys?.setBike(spec);
+  audio.setVoice(spec.sound);
+  sayHello();
+  refreshRiders();
 }
 
 function sayHello() {
-  net.setHello(me.name, me.kit, me.number);
+  net.setHello(me.name, me.kit, me.number, me.bike);
 }
 
 // ------------------------------------------------------------------ world
@@ -334,7 +384,7 @@ function setSeed(s) {
     buildStructures(track, assets.env, scene),
   ];
   world[0].userData.range = TIERS[gfx.tier].range;
-  phys = new BikePhysics(track);
+  phys = new BikePhysics(track, bikeById(view?.bikeId || me.bike));
   cam = new ChaseCam(camera, track);
   for (const r of remotes.values()) r.view.ground = (x, z) => track.groundAt(x, z);
   if (view) view.ground = (x, z) => track.groundAt(x, z);
@@ -551,6 +601,7 @@ function setupMenu() {
     view.setKit(me.kit, me.number);
     sayHello();
   });
+  ui.setupBikes(BIKES, me.bike, (id) => setMyBike(id));
   ui.setupKits(me.kit, (k) => {
     me.kit = k;
     store.set('kit', k);
@@ -596,6 +647,7 @@ function startRiding() {
   store.set('name', me.name);
   sayHello();
   audio.start();
+  audio.setVoice(bikeById(me.bike).sound);
   audio.setEnabled(soundOn);
   restartRun();
   resume();
@@ -809,9 +861,8 @@ function frame() {
 async function boot() {
   ui.loading(0.05, 'Unloading the van');
   const msgs = ['Unloading the van', 'Bleeding the brakes', 'Checking tyre pressures', 'Walking the course'];
-  assets = await loadAssets((p) => ui.loading(0.1 + p * 0.6, msgs[Math.min(3, Math.floor(p * 4))]));
-  view = new BikeView(assets, { kit: me.kit, number: me.number });
-  scene.add(view.root);
+  assets = await loadAssets((p) => ui.loading(0.1 + p * 0.6, msgs[Math.min(3, Math.floor(p * 4))]), [me.bike]);
+  view = makeView({ color: me.kit, number: me.number, bike: me.bike });
   setupMenu();
   ui.loading(0.75, 'Walking the course');
 

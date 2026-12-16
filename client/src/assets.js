@@ -2,22 +2,31 @@ import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { KICKER } from './track.js';
 import { addSheen } from './matte.js';
+import { bikeById } from './bikes.js';
 
 const VCOL = new Set(['Bark', 'BarkDead', 'BirchBark', 'Needles', 'Leaves', 'Rock', 'GrassBlade', 'Wood']);
 export const wind = { value: 0 };
 
-export async function loadAssets(onProgress) {
-  const loader = new GLTFLoader();
-  const files = ['bike', 'rider', 'env'];
-  const out = {};
+const loader = new GLTFLoader();
+
+// Bikes load on demand: only the one you ride (and the ones other riders
+// bring) are downloaded. Each is ~1.3 MB.
+export async function loadAssets(onProgress, bikeIds = []) {
+  const files = ['rider', 'env'];
+  const out = { bikes: {}, pending: new Map() };
   let done = 0;
-  await Promise.all(
-    files.map(async (f) => {
+  const total = files.length + bikeIds.length;
+  await Promise.all([
+    ...files.map(async (f) => {
       const g = await loader.loadAsync(`/models/${f}.glb`);
       out[f] = g.scene;
-      onProgress?.(++done / files.length);
+      onProgress?.(++done / total);
     }),
-  );
+    ...bikeIds.map(async (id) => {
+      await loadBike(out, id);
+      onProgress?.(++done / total);
+    }),
+  ]);
   // Matte surfaces (bark, needles, grass, rock, wood) get the cheaper
   // Lambert shading: at roughness ~0.9 the PBR specular term is almost
   // invisible, and these fill most of the screen.
@@ -42,18 +51,37 @@ export async function loadAssets(onProgress) {
       m.userData.sheen = 'done';
     }
   });
-  for (const k of ['bike', 'rider']) {
-    if (!location.search.includes('nomerge')) mergeRigid(out[k]);
-    out[k].traverse((o) => {
-      if (o.isMesh) {
-        // bolts, decals and small trim don't show up in a 2k shadow map
-        o.geometry.computeBoundingSphere();
-        o.castShadow = o.geometry.boundingSphere.radius > 0.09;
-        o.receiveShadow = true;
-      }
-    });
-  }
+  prepRigid(out.rider);
   return out;
+}
+
+function prepRigid(root) {
+  if (!location.search.includes('nomerge')) mergeRigid(root);
+  root.traverse((o) => {
+    if (o.isMesh) {
+      // bolts, decals and small trim don't show up in a 2k shadow map
+      o.geometry.computeBoundingSphere();
+      o.castShadow = o.geometry.boundingSphere.radius > 0.09;
+      o.receiveShadow = true;
+    }
+  });
+}
+
+// resolves to the bike's scene once it is in assets.bikes
+export function loadBike(assets, id) {
+  if (assets.bikes[id]) return Promise.resolve(assets.bikes[id]);
+  if (!assets.pending.has(id)) {
+    const spec = bikeById(id);
+    const p = loader.loadAsync(`/models/${spec.file}.glb`).then((g) => {
+      prepRigid(g.scene);
+      assets.bikes[spec.id] = g.scene;
+      assets.pending.delete(id);
+      return g.scene;
+    });
+    p.catch(() => assets.pending.delete(id));
+    assets.pending.set(id, p);
+  }
+  return assets.pending.get(id);
 }
 
 // ---------------------------------------------------------------- batching
