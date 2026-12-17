@@ -16,6 +16,7 @@ import { Input } from './input.js';
 import { Net } from './net.js';
 import { encodeState } from './wire.js';
 import { BUILD } from './build.js';
+import { Tags } from './tags.js';
 import { Score } from './score.js';
 import { UI, fmtTime } from './ui.js';
 
@@ -895,6 +896,7 @@ function frame() {
   } else cam.update(dt, phys, view);
 
   camera.updateMatrixWorld();
+  updateTags();
   world[3]?.userData.update(camera, phys.pos);
   world[0]?.userData.update(camera.position);
   dust.trail(riding ? dt : 0, phys);
@@ -920,6 +922,22 @@ function frame() {
   } else if (mode === 'menu') sendState(dt);
 
   renderer.render(scene, camera);
+}
+
+// ------------------------------------------------------------------ name tags
+const tags = new Tags(document.body);
+const tagList = [];
+function updateTags() {
+  tagList.length = 0;
+  if (mode !== 'loading') {
+    for (const [id, r] of remotes) {
+      const v = r.view;
+      const obj = v.detached || v.root;
+      if (!v.detached && !v.root.visible) continue;
+      tagList.push({ id, name: r.info.name, number: r.info.number, color: KITS[r.info.color % KITS.length].a, badge: r.badge, obj, lift: v.detached ? 1.2 : 2.05 });
+    }
+  }
+  tags.update(camera, tagList, (x, z) => track?.groundAt(x, z) ?? -Infinity, innerWidth, innerHeight);
 }
 
 // ------------------------------------------------------------------ boot
