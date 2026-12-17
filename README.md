@@ -42,7 +42,7 @@ other in real time, and races for the room's fastest time.
 | C | Camera (chase, far, helmet) | |
 | F | Frame-rate readout | |
 | G | Graphics quality (Auto, High, Medium, Low, Very low) | |
-| Enter | Chat | |
+| Enter | Chat (or click the chat bar; Enter sends, Esc goes back to riding) | |
 | Esc | Pause | |
 
 Gamepads work too: left stick, RT/LT, A, B (wheelie), LB/RB, Y to reset.

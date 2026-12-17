@@ -458,11 +458,13 @@ export class UI {
   chat(name, color, text, { hud = true } = {}) {
     const html = `<b style="color:${KITS[color % KITS.length].a}">${esc(name)}</b> ${esc(text)}`;
     if (hud) {
+      // stays on screen while riding; older lines dim instead of vanishing
       const li = document.createElement('li');
       li.innerHTML = html;
+      if (hud === 'old') li.className = 'old';
+      else setTimeout(() => li.classList.add('old'), 30000);
       this.el.hChat.appendChild(li);
       while (this.el.hChat.children.length > 6) this.el.hChat.firstChild.remove();
-      setTimeout(() => li.remove(), 12500);
     }
     // the menu keeps a scrollable log; follow it unless scrolled back
     const log = this.el.menuChat;
@@ -479,7 +481,8 @@ export class UI {
   chatHistory(list, isPublic) {
     const log = this.el.menuChat;
     log.innerHTML = '';
-    for (const m of list) this.chat(m.name, m.color, m.text, { hud: false });
+    this.el.hChat.innerHTML = '';
+    list.forEach((m, i) => this.chat(m.name, m.color, m.text, { hud: i >= list.length - 4 ? 'old' : false }));
     if (!list.length) log.innerHTML = `<li class="sys">Nobody's said anything yet${isPublic ? '' : ' in this room'}.</li>`;
     this.el.chatScope.textContent = isPublic ? 'everyone on the hill' : 'this room';
     log.scrollTop = log.scrollHeight;

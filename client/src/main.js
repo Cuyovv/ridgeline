@@ -311,6 +311,19 @@ function sendChat(text) {
   ui.chat(me.name, me.kit, text);
 }
 
+// The riding chat bar: while it has focus the keys type instead of ride (the
+// bike rolls on); clicking it works too, and clicking away hands control back.
+ui.el.chatIn.addEventListener('focus', () => {
+  ui.el.hChat.classList.add('open');
+  input.enabled = false;
+  ui.el.chatIn.placeholder = net.online ? 'Say something · Enter to send · Esc to ride' : 'Offline · chat needs the server';
+});
+ui.el.chatIn.addEventListener('blur', () => {
+  ui.el.hChat.classList.remove('open');
+  ui.el.chatIn.placeholder = 'Enter to chat';
+  if (mode === 'ride') input.enabled = true;
+});
+
 ui.el.menuChatIn.addEventListener('keydown', (e) => {
   if (e.key !== 'Enter') return;
   e.preventDefault();
@@ -718,7 +731,7 @@ function resume() {
   mode = 'ride';
   input.enabled = true;
   ui.show('hud');
-  ui.el.chatIn.hidden = true;
+  ui.el.chatIn.blur();
 }
 
 function toMenu() {
@@ -769,17 +782,15 @@ function pauseAction(act) {
 addEventListener('keydown', (e) => {
   const chat = ui.el.chatIn;
   if (e.target === chat) {
+    // Enter sends (or just closes when empty), Esc goes back to riding
     if (e.key === 'Enter') {
+      e.preventDefault();
       sendChat(chat.value);
       chat.value = '';
-      chat.hidden = true;
-      ui.el.hChat.classList.remove('open');
-      input.enabled = true;
       chat.blur();
     } else if (e.key === 'Escape') {
-      chat.hidden = true;
-      ui.el.hChat.classList.remove('open');
-      input.enabled = true;
+      e.preventDefault();
+      chat.blur();
     }
     return;
   }
@@ -800,9 +811,6 @@ addEventListener('keydown', (e) => {
     else if (e.code === 'KeyG') pauseAction('graphics');
     else if (e.code === 'Enter') {
       e.preventDefault();
-      ui.el.chatIn.hidden = false;
-      ui.el.hChat.classList.add('open');
-      input.enabled = false;
       ui.el.chatIn.focus();
     }
   } else if (mode === 'paused') {

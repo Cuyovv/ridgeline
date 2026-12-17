@@ -276,14 +276,21 @@ kbd {
 .feed li b { font-family: var(--display); font-weight: 800; font-style: italic; text-transform: uppercase; font-size: 14px; }
 @keyframes fade { 0% { opacity: 0; transform: translateY(-4px); } 5%, 80% { opacity: 1; transform: none; } 100% { opacity: 0; } }
 
-.chatlog { position: absolute; left: 28px; bottom: 170px; list-style: none; margin: 0; padding: 0; max-width: 380px; font-family: var(--mono); font-size: 12px; }
-.chatlog li { margin-top: 4px; text-shadow: 0 1px 2px #000c; animation: fade 12s forwards; }
+.chatbox { position: absolute; left: 28px; bottom: 132px; width: 380px; pointer-events: auto; display: flex; flex-direction: column; }
+.chatlog { list-style: none; margin: 0; padding: 0; font-family: var(--mono); font-size: 12px; }
+.chatlog:not(:empty) { background: linear-gradient(90deg, #16171a99, #16171a55 70%, #16171a00); padding: 6px 10px 6px 10px; border-left: 2px solid #ece6d955; }
+.chatlog li { padding: 2px 0; text-shadow: 0 1px 2px #000c; overflow-wrap: anywhere; animation: chatin 0.25s ease-out; transition: opacity 1.5s; }
+.chatlog li.old { opacity: 0.55; }
 .chatlog li b { font-weight: 500; }
-.chatlog.open li { animation: none; opacity: 1; }
+.chatlog.open li.old { opacity: 1; }
+@keyframes chatin { from { opacity: 0; transform: translateY(4px); } }
 .chat-in {
-  position: absolute; left: 28px; bottom: 132px; width: 380px; pointer-events: auto; font: 13px var(--mono); padding: 8px 10px;
-  background: var(--paper); color: var(--ink); border: 0; border-left: 4px solid var(--signal); outline: none; border-radius: 0;
+  margin-top: 6px; font: 12.5px var(--mono); padding: 7px 10px; width: 100%; box-sizing: border-box;
+  background: #16171a66; color: var(--paper); border: 0; border-left: 2px solid #ece6d955; outline: none; border-radius: 0; cursor: text;
 }
+.chat-in::placeholder { color: #ece6d9aa; }
+.chat-in:focus { background: var(--paper); color: var(--ink); border-left: 4px solid var(--signal); }
+.chat-in:focus::placeholder { color: #16171a80; }
 
 .bail {
   position: absolute; left: 50%; top: 38%; transform: translate(-50%, -50%) rotate(-4deg); text-align: center;

@@ -130,8 +130,10 @@
       </div>
 
       <ul id="hFeed" class="feed mono"></ul>
-      <ul id="hChat" class="chatlog"></ul>
-      <input id="chatIn" class="chat-in" maxlength="140" placeholder="Say something, Enter to send" hidden />
+      <div class="chatbox">
+        <ul id="hChat" class="chatlog"></ul>
+        <input id="chatIn" class="chat-in" maxlength="140" placeholder="Enter to chat" autocomplete="off" />
+      </div>
 
       <div id="bail" class="bail" hidden>
         <b>Bailed</b>
