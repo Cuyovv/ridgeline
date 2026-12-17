@@ -10,7 +10,7 @@ const STICK = 1.2; // m/s of lift off the surface needed to leave the ground
 const ABSORB = 25;
 // Drawn chassis on springs (the physics pose stays simple and exact).
 const TRAVEL = 0.15; // usable wheel travel, metres
-const EXT = 0.35; // how far (in travels) a wheel may hang below its rest position
+const EXT = 0.7; // how far (in travels) a wheel may hang below its rest position
 const K_Y = 400; // ~3.2 Hz heave
 const C_Y = 30;
 const K_P = 300; // ~2.8 Hz pitch
@@ -23,6 +23,12 @@ const _s = new THREE.Vector3();
 const _e = new THREE.Euler(0, 0, 0, 'YXZ');
 const _up = new THREE.Vector3();
 const _fw = new THREE.Vector3();
+const _b = new THREE.Vector3();
+// rider body points (bike-local) that must never go through the dirt
+const BODY = [
+  [0, 1.62, -0.02, 'Head first'],
+  [0, 1.32, -0.14, 'Body slam'],
+];
 
 const wrap = (a) => {
   a = (a + Math.PI) % TAU;
@@ -75,6 +81,9 @@ export class BikePhysics {
     this.superman = 0;
     this.trick = null;
     this.speed = 0;
+    this.whip = 0; // -1..1, bike kicked sideways under the rider (visual)
+    this.wheelie = 0; // nose-up angle on the back wheel
+    this.wheelieT = 0;
     this.yawRateG = 0;
     this._updateGroundPose(1, true);
     // sprung chassis, starting at rest on the wheels
@@ -84,8 +93,10 @@ export class BikePhysics {
     this.chPv = 0;
     this.chOff = 0;
     this.chPOff = 0;
+    this.drawF = 0;
     this._chassis(0);
-    this.prevChY = this.chY;
+    this.prevChY = this.drawY;
+    this.prevDrawF = this.drawF;
     this.prevChQuat.copy(this.chQuat);
     this.prevPos.copy(this.pos);
     this.prevQuat.copy(this.quat);
@@ -95,7 +106,13 @@ export class BikePhysics {
   // blend the last two fixed steps for this display frame
   interpolate(alpha) {
     this.renderPos.lerpVectors(this.prevPos, this.pos, alpha);
-    this.renderPos.y = this.prevChY + (this.chY - this.prevChY) * alpha;
+    this.renderPos.y = this.prevChY + (this.drawY - this.prevChY) * alpha;
+    // a wheelie pivots the chassis about the back tyre
+    const f = this.prevDrawF + (this.drawF - this.prevDrawF) * alpha;
+    if (f) {
+      this.renderPos.x += Math.sin(this.yaw) * f;
+      this.renderPos.z += Math.cos(this.yaw) * f;
+    }
     this.renderQuat.slerpQuaternions(this.prevChQuat, this.chQuat, alpha);
   }
 
@@ -114,7 +131,8 @@ export class BikePhysics {
   step(dt, inp) {
     this.prevPos.copy(this.pos);
     this.prevQuat.copy(this.quat);
-    this.prevChY = this.chY;
+    this.prevChY = this.drawY;
+    this.prevDrawF = this.drawF;
     this.prevChQuat.copy(this.chQuat);
     if (this.bailed) return;
     this.throttle += ((inp.throttle ? 1 : 0) - this.throttle) * Math.min(1, dt * 8);
@@ -127,38 +145,79 @@ export class BikePhysics {
   }
 
   // The drawn bike: a chassis on spring/damper suspension over the two
-  // contact patches. Wheels stay on the dirt through fork and swingarm
-  // travel; bump stops keep tyres from ever going under. In the air it
-  // follows the physics pose exactly (tricks), easing out any offset.
+  // contact patches. While grounded the tyres always stay on the dirt:
+  // the forks and swingarm hang out to follow dips, and if that isn't
+  // enough the chassis is pulled down (or up, at the bump stops) onto them.
+  // In the air it follows the physics pose exactly (tricks), easing out
+  // any offset. A wheelie pivots the drawn chassis about the back tyre.
   _chassis(dt) {
     const p = this.pos;
+    const hwb = this.hwb;
+    const tr = this.track;
+    const ux = Math.sin(this.yaw);
+    const uz = Math.cos(this.yaw);
+    // ground under each tyre for a chassis at height y, pitch pv
+    // (a pitched bike's wheels sit closer in; f shifts it along the heading)
+    const contact = (y, pv, f) => {
+      const c = Math.cos(pv) * hwb;
+      const s = Math.sin(pv) * hwb;
+      this._cF = (tr.groundAt(p.x + ux * (f + c), p.z + uz * (f + c)) - (y - s)) / TRAVEL;
+      this._cR = (tr.groundAt(p.x + ux * (f - c), p.z + uz * (f - c)) - (y + s)) / TRAVEL;
+    };
     if (this.grounded) {
       const yT = (this.hfS + this.hrS) / 2 - this.preload * 0.6 * TRAVEL;
       this.chVy += (K_Y * (yT - this.chY) - C_Y * this.chVy) * dt;
       this.chY += this.chVy * dt;
       this.chPv += (K_P * wrap(this.pitchG - this.chP) - C_P * this.chPv) * dt;
       this.chP += this.chPv * dt;
-      // ground right under each tyre (a pitched bike's wheels sit closer in)
-      const tr = this.track;
-      const fx = Math.sin(this.yaw) * Math.cos(this.chP) * this.hwb;
-      const fz = Math.cos(this.yaw) * Math.cos(this.chP) * this.hwb;
-      const s = Math.sin(this.chP) * this.hwb;
-      let cF = (tr.groundAt(p.x + fx, p.z + fz) - (this.chY - s)) / TRAVEL;
-      let cR = (tr.groundAt(p.x - fx, p.z - fz) - (this.chY + s)) / TRAVEL;
-      const over = Math.max(cF, cR) - 1;
-      if (over > 0) {
-        // bottomed out: the wheel pushes the whole chassis up
-        this.chY += over * TRAVEL;
-        if (this.chVy < 0) this.chVy = 0;
-        cF -= over;
-        cR -= over;
+      for (let it = 0; it < 3; it++) {
+        // wheelie: rotate nose-up about the back tyre's contact
+        const wh = this.wheelie;
+        const pv = this.chP - wh;
+        const y = this.chY + Math.sin(this.chP) * hwb - Math.sin(pv) * hwb;
+        const f = (Math.cos(pv) - Math.cos(this.chP)) * hwb;
+        contact(y, pv, f);
+        let cF = this._cF;
+        let cR = this._cR;
+        let fix = 0;
+        const over = Math.max(cF, cR) - 1;
+        if (over > 0) {
+          // bottomed out: the wheel pushes the whole chassis up
+          fix = over;
+          if (this.chVy < 0) this.chVy = 0;
+        }
+        const under = -EXT - Math.max(cF, cR);
+        if (under > 0) {
+          // both tyres would leave the dirt: the chassis comes down to them
+          fix = -under;
+          if (this.chVy > 0) this.chVy = 0;
+        }
+        if (fix) {
+          this.chY += fix * TRAVEL;
+          cF -= fix;
+          cR -= fix;
+        }
+        // one tyre hanging past full droop (the pitch spring lagging the
+        // ground): tip the chassis about the other one until it touches.
+        // Not over a lip, where that wheel really is in the air.
+        let tip = 0;
+        if (cF < -EXT && wh < 0.02 && Math.abs(this.hf0 - this.hfS) < 0.01) tip = ((-EXT - cF) * TRAVEL) / this.wb;
+        else if (cR < -EXT && Math.abs(this.hr0 - this.hrS) < 0.01) tip = -((-EXT - cR) * TRAVEL) / this.wb;
+        this.compF = clamp(cF, -EXT, 1);
+        this.compR = clamp(cR, -EXT, 1);
+        this.drawY = y + fix * TRAVEL;
+        this.drawF = f;
+        this.drawP = pv;
+        if (Math.abs(tip) < 1e-4) break;
+        this.chP += tip;
+        this.chY -= Math.abs(tip) * hwb;
+        if (tip * this.chPv < 0) this.chPv = 0;
       }
-      this.compF = clamp(cF, -EXT, 1);
-      this.compR = clamp(cR, -EXT, 1);
     } else {
       const k = Math.exp(-dt * 9);
       this.chOff *= k;
       this.chPOff *= k;
+      this.drawF *= k;
       this.chY = p.y + this.chOff;
       this.chVy = this.vel.y;
       this.chP = this.pitch + this.chPOff;
@@ -167,12 +226,9 @@ export class BikePhysics {
       this.compR += (-EXT - this.compR) * Math.min(1, dt * 10);
       // still brushing the ground (just off a lip, or about to land): the
       // wheels stay on top of it, and the chassis rides up if they bottom out
-      const tr = this.track;
-      const fx = Math.sin(this.yaw) * Math.cos(this.chP) * this.hwb;
-      const fz = Math.cos(this.yaw) * Math.cos(this.chP) * this.hwb;
-      const s = Math.sin(this.chP) * this.hwb;
-      const needF = (tr.groundAt(p.x + fx, p.z + fz) - (this.chY - s)) / TRAVEL;
-      const needR = (tr.groundAt(p.x - fx, p.z - fz) - (this.chY + s)) / TRAVEL;
+      contact(this.chY, this.chP, this.drawF);
+      const needF = this._cF;
+      const needR = this._cR;
       const over = Math.max(needF, needR) - 1;
       if (over > 0) {
         this.chOff += over * TRAVEL;
@@ -180,8 +236,10 @@ export class BikePhysics {
       }
       this.compF = Math.min(1, Math.max(this.compF, needF - Math.max(0, over)));
       this.compR = Math.min(1, Math.max(this.compR, needR - Math.max(0, over)));
+      this.drawY = this.chY;
+      this.drawP = this.chP;
     }
-    _e.set(this.chP, this.yaw, this.roll, 'YXZ');
+    _e.set(this.drawP, this.yaw, this.roll, 'YXZ');
     this.chQuat.setFromEuler(_e);
   }
 
@@ -224,8 +282,13 @@ export class BikePhysics {
       v.multiplyScalar(Math.max(0, sp - rr * dt) / sp);
     }
 
+    // wheelie (Shift): up on the back wheel, balanced on the throttle
+    this._wheelie(dt, inp, vf);
+    this.whip *= 1 - Math.min(1, dt * 10);
+
     // steering: bar angle shrinks with speed; yaw rate from bicycle model
-    const target = inp.steer * (0.6 / (1 + Math.abs(vf) * 0.11));
+    // (with the front wheel up there's only a little body steering)
+    const target = inp.steer * (0.6 / (1 + Math.abs(vf) * 0.11)) * (1 - Math.min(0.6, this.wheelie));
     this.steer += (target - this.steer) * Math.min(1, dt * 7);
     // turn rate the tyres can actually hold (braking lets the rear step out)
     const gripTurn = (G * (1.3 - grassy * 0.4) * B.grip * (this.brake ? 1.7 : 1.08)) / Math.max(Math.abs(vf), 4);
@@ -295,6 +358,18 @@ export class BikePhysics {
     this.pos.addScaledVector(this.vel, dt);
   }
 
+  _wheelie(dt, inp, vf) {
+    let want = 0;
+    if (inp.wheelie && vf > 1.5) {
+      this.wheelieT += dt;
+      // balance point, with a little hunting around it
+      want = 0.52 + this.throttle * 0.1 + Math.sin(this.wheelieT * 2.3) * 0.035 + Math.sin(this.wheelieT * 5.1) * 0.015;
+    } else this.wheelieT = 0;
+    const w = this.wheelie;
+    if (want > w) this.wheelie = Math.min(want, w + dt * (0.9 + this.throttle * 1.4) * (1.2 - w));
+    else this.wheelie = Math.max(want, w - dt * (this.brake ? 4.5 : 2.4));
+  }
+
   // Pose from where the wheels actually sit: the line between the two
   // contact patches sets pitch, a pair of side samples sets roll. Short
   // smoothing stands in for the tyres and suspension soaking up chatter.
@@ -342,9 +417,14 @@ export class BikePhysics {
 
   _takeoff() {
     this.grounded = false;
+    // off the lip in a wheelie: leave nose-high
+    this.pitch -= this.wheelie * 0.8;
+    this._applyQuat();
+    this.wheelie = 0;
+    this.wheelieT = 0;
     // the chassis leaves from wherever the springs had it
-    this.chOff = clamp(this.chY - this.pos.y, -0.4, 0.6);
-    this.chPOff = clamp(wrap(this.chP - this.pitch), -0.5, 0.5);
+    this.chOff = clamp(this.drawY - this.pos.y, -0.4, 0.8);
+    this.chPOff = clamp(wrap(this.drawP - this.pitch), -0.6, 0.6);
     this.airTime = 0;
     this.pitchRate = clamp(this.groundPitchRate * 0.3, -1.5, 1.5);
     this.yawRate = 0;
@@ -391,9 +471,10 @@ export class BikePhysics {
       else this.yawRate *= 1 - Math.min(1, dt * 0.6);
     }
     this.yawRate = clamp(this.yawRate, -6.5, 6.5);
-    // whip / table (Q/E)
-    const rollT = inp.whip * 0.95;
-    this.roll += (rollT - this.roll) * Math.min(1, dt * 5);
+    // whip (Q/E): the rider kicks the bike out sideways underneath them;
+    // the bike's heading and line through the air don't change
+    this.whip += (inp.whip - this.whip) * Math.min(1, dt * (inp.whip ? 6 : 7.5));
+    this.roll *= 1 - Math.min(1, dt * 5);
     this.lean *= 1 - Math.min(1, dt * 3);
     this.superman += ((inp.hop ? 1 : 0) - this.superman) * Math.min(1, dt * 6);
 
@@ -402,7 +483,7 @@ export class BikePhysics {
     const t = this.trick;
     t.pitch += this.pitchRate * dt;
     t.yaw += this.yawRate * dt;
-    t.maxRoll = Math.max(t.maxRoll, Math.abs(this.roll));
+    t.maxRoll = Math.max(t.maxRoll, Math.abs(this.whip));
     if (this.superman > 0.8) t.superman += dt;
     this.steer *= 1 - Math.min(1, dt * 4);
     this._applyQuat();
@@ -435,6 +516,19 @@ export class BikePhysics {
       this._land(h);
       return;
     }
+    // the rider's head and body hit the dirt before the tyres (upside down
+    // in a flip, or nosed in): that's a crash, not a pass through the ground
+    if (this.airTime > 0.12) {
+      for (const [x, y, z, why] of BODY) {
+        _b.set(x, y, z).applyQuaternion(this.quat);
+        const wy = p.y + this.chOff + _b.y;
+        if (wy < tr.groundAt(p.x + _b.x, p.z + _b.z) + 0.14) {
+          p.y = Math.max(p.y, h + 0.3);
+          this.bail(why);
+          return;
+        }
+      }
+    }
     // still rising but a tyre clipped the lip (pulling back too early):
     // the tyre pushes off the dirt and stops the bike rotating into it
     const pen = Math.max(penF, penR);
@@ -465,18 +559,20 @@ export class BikePhysics {
     const air = this.airTime;
     const feetOff = this.superman > 0.45;
     this.superman = 0;
+    const crossed = Math.abs(this.whip);
 
     let reason = null;
     if (tilt > 0.95) reason = 'Over-rotated';
     else if (yawErr > 1.25) reason = 'Landed sideways';
     else if (vn < -18.5) reason = 'Flat landing';
     else if (feetOff) reason = 'Feet off on landing';
+    else if (crossed > 0.62) reason = 'Still crossed up';
     if (reason) {
       this.bail(reason);
       return;
     }
     // clean (or sketchy) landing
-    const sketch = clamp((tilt - 0.35) / 0.6, 0, 1) * 0.6 + clamp((yawErr - 0.3) / 0.9, 0, 1) * 0.7;
+    const sketch = clamp((tilt - 0.35) / 0.6, 0, 1) * 0.6 + clamp((yawErr - 0.3) / 0.9, 0, 1) * 0.7 + clamp((crossed - 0.2) / 0.42, 0, 1) * 0.5;
     v.addScaledVector(_n, -vn);
     const sp = v.length();
     this.yaw = bikeYaw;
@@ -563,6 +659,8 @@ export class BikePhysics {
       airborne: !this.grounded,
       pitchRate: this.pitchRate,
       speed: this.speed,
+      whip: this.whip,
+      wheelie: this.wheelie,
     };
   }
 }
