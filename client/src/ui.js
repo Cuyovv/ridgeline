@@ -205,7 +205,8 @@ export class UI {
     for (const id of ['loading', 'loadBar', 'loadMsg', 'menu', 'hud', 'pause', 'finish', 'trackName', 'trackNo', 'stLen', 'stDrop', 'stFeat', 'stGates',
       'topo', 'maps', 'inName', 'inNum', 'kits', 'kitName', 'bikes', 'bikeKind', 'bikeBlurb', 'bikeBars', 'btnRide', 'netDot', 'roomLabel', 'btnReroll', 'btnInvite', 'boardList', 'riderList', 'onlineCount',
       'hTime', 'hSplit', 'hCp', 'hProfile', 'hRep', 'hSpeed', 'hTicks', 'hChain', 'hChainPts', 'hMult', 'hTricks', 'hChainBar', 'hFeed', 'hChat', 'chatIn',
-      'bail', 'bailReason', 'banner', 'pauseTrack', 'camName', 'soundName', 'gfxName', 'fTrack', 'fTime', 'fNote', 'fSplits', 'fRep', 'fPos', 'fBails', 'btnAgain', 'btnFinMenu', 'mastRoom']) {
+      'bail', 'bailReason', 'banner', 'pauseTrack', 'camName', 'soundName', 'gfxName', 'fTrack', 'fTime', 'fNote', 'fSplits', 'fRep', 'fPos', 'fBails', 'btnAgain', 'btnFinMenu', 'mastRoom',
+      'onlineAll', 'onlineLabel', 'menuChat', 'menuChatIn', 'chatScope', 'update', 'btnUpdate', 'btnUpdateX']) {
       this.el[id] = $(id);
     }
     const t = this.el.hTicks;
@@ -454,12 +455,50 @@ export class UI {
     setTimeout(() => li.remove(), 6200);
   }
 
-  chat(name, color, text) {
+  chat(name, color, text, { hud = true } = {}) {
+    const html = `<b style="color:${KITS[color % KITS.length].a}">${esc(name)}</b> ${esc(text)}`;
+    if (hud) {
+      const li = document.createElement('li');
+      li.innerHTML = html;
+      this.el.hChat.appendChild(li);
+      while (this.el.hChat.children.length > 6) this.el.hChat.firstChild.remove();
+      setTimeout(() => li.remove(), 12500);
+    }
+    // the menu keeps a scrollable log; follow it unless scrolled back
+    const log = this.el.menuChat;
+    log.querySelector('.sys')?.remove();
+    const atEnd = log.scrollHeight - log.scrollTop - log.clientHeight < 24;
     const li = document.createElement('li');
-    li.innerHTML = `<b style="color:${KITS[color % KITS.length].a}">${esc(name)}</b> ${esc(text)}`;
-    this.el.hChat.appendChild(li);
-    while (this.el.hChat.children.length > 6) this.el.hChat.firstChild.remove();
-    setTimeout(() => li.remove(), 12500);
+    li.innerHTML = html;
+    log.appendChild(li);
+    while (log.children.length > 60) log.firstChild.remove();
+    if (atEnd) log.scrollTop = log.scrollHeight;
+  }
+
+  // earlier messages, shown in the menu log when joining
+  chatHistory(list, isPublic) {
+    const log = this.el.menuChat;
+    log.innerHTML = '';
+    for (const m of list) this.chat(m.name, m.color, m.text, { hud: false });
+    if (!list.length) log.innerHTML = `<li class="sys">Nobody's said anything yet${isPublic ? '' : ' in this room'}.</li>`;
+    this.el.chatScope.textContent = isPublic ? 'everyone on the hill' : 'this room';
+    log.scrollTop = log.scrollHeight;
+  }
+
+  setOnline(n) {
+    this.el.onlineAll.textContent = n == null ? '—' : n.toLocaleString('en-US');
+    this.el.onlineLabel.textContent = n === 1 ? 'rider online' : 'riders online';
+  }
+
+  showUpdate(onRefresh) {
+    const u = this.el.update;
+    if (!u.hidden || this.updateDismissed) return;
+    u.hidden = false;
+    this.el.btnUpdate.onclick = onRefresh;
+    this.el.btnUpdateX.onclick = () => {
+      u.hidden = true;
+      this.updateDismissed = true;
+    };
   }
 
   showBail(reason) {

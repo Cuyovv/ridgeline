@@ -78,13 +78,19 @@
       </aside>
 
       <aside class="board">
+        <div class="online mono"><span class="dot on"></span><b id="onlineAll">—</b><span id="onlineLabel">riders online</span></div>
         <div class="board-sec">
           <h3><span>Fastest</span><em class="mono">this line</em></h3>
           <ol id="boardList" class="times"></ol>
         </div>
         <div class="board-sec">
-          <h3><span>On the hill</span><em class="mono" id="onlineCount">0</em></h3>
+          <h3><span>In this room</span><em class="mono" id="onlineCount">0</em></h3>
           <ul id="riderList" class="riders"></ul>
+        </div>
+        <div class="board-sec board-chat">
+          <h3><span>Chat</span><em class="mono" id="chatScope">everyone on the hill</em></h3>
+          <ul id="menuChat" class="menu-chat mono"></ul>
+          <input id="menuChatIn" class="menu-chat-in" maxlength="140" placeholder="Say something, Enter to send" autocomplete="off" />
         </div>
       </aside>
 
@@ -172,5 +178,10 @@
     </div>
 
     <script type="module" src="/src/main.js"></script>
+    <div id="update" class="update mono" role="status" hidden>
+      <span><b>New version out.</b> Refresh to get the latest.</span>
+      <button id="btnUpdate" type="button">Refresh</button>
+      <button id="btnUpdateX" type="button" class="x" aria-label="Dismiss">×</button>
+    </div>
   </body>
 </html>

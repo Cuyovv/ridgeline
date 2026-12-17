@@ -3,6 +3,7 @@ import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { KICKER } from './track.js';
 import { addSheen } from './matte.js';
 import { bikeById } from './bikes.js';
+import { BUILD } from './build.js';
 
 const VCOL = new Set(['Bark', 'BarkDead', 'BirchBark', 'Needles', 'Leaves', 'Rock', 'GrassBlade', 'Wood', 'Sandstone']);
 export const wind = { value: 0 };
@@ -18,7 +19,7 @@ export async function loadAssets(onProgress, bikeIds = []) {
   const total = files.length + bikeIds.length;
   await Promise.all([
     ...files.map(async (f) => {
-      const g = await loader.loadAsync(`/models/${f}.glb`);
+      const g = await loader.loadAsync(`/models/${f}.glb?v=${BUILD}`);
       out[f] = g.scene;
       onProgress?.(++done / total);
     }),
@@ -72,7 +73,7 @@ export function loadBike(assets, id) {
   if (assets.bikes[id]) return Promise.resolve(assets.bikes[id]);
   if (!assets.pending.has(id)) {
     const spec = bikeById(id);
-    const p = loader.loadAsync(`/models/${spec.file}.glb`).then((g) => {
+    const p = loader.loadAsync(`/models/${spec.file}.glb?v=${BUILD}`).then((g) => {
       prepRigid(g.scene);
       assets.bikes[spec.id] = g.scene;
       assets.pending.delete(id);

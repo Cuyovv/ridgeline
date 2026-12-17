@@ -15,6 +15,7 @@ import { EngineAudio } from './audio.js';
 import { Input } from './input.js';
 import { Net } from './net.js';
 import { encodeState } from './wire.js';
+import { BUILD } from './build.js';
 import { Score } from './score.js';
 import { UI, fmtTime } from './ui.js';
 
@@ -213,7 +214,15 @@ const net = new Net(ROOM, {
     ui.setBoard(board, me.name);
     refreshRiders();
     netLabel();
+    ui.chatHistory(m.chat || [], m.public);
+    ui.el.menuChatIn.disabled = false;
+    ui.el.menuChatIn.placeholder = 'Say something, Enter to send';
+    ui.setOnline(m.online);
+    checkBuild(m.build);
     if (m.seed !== seed) setSeed(m.seed);
+  },
+  online(m) {
+    ui.setOnline(m.n);
   },
   join(m) {
     addRemote(m.player);
@@ -264,6 +273,7 @@ const net = new Net(ROOM, {
     if (m.finish && m.finish.name !== me.name && mode !== 'menu') ui.feed(`<b>${esc(m.finish.name)}</b> finished · ${fmtTime(m.finish.time)}`);
   },
   chat(m) {
+    if (m.id === net.id) return; // already shown when sent
     ui.chat(m.name, m.color, m.text);
   },
   event(m) {
@@ -286,9 +296,42 @@ const net = new Net(ROOM, {
   },
   status(online) {
     netLabel();
+    if (!online) ui.setOnline(null);
+    ui.el.menuChatIn.disabled = !online;
+    ui.el.menuChatIn.placeholder = online ? 'Say something, Enter to send' : 'Offline · chat needs the server';
     if (!online) for (const id of [...remotes.keys()]) net.h.leave({ id });
   },
 });
+
+// ------------------------------------------------------------------ chat + updates
+function sendChat(text) {
+  text = text.trim();
+  if (!text || !net.online) return;
+  net.send({ t: 'chat', text });
+  ui.chat(me.name, me.kit, text);
+}
+
+ui.el.menuChatIn.addEventListener('keydown', (e) => {
+  if (e.key !== 'Enter') return;
+  e.preventDefault();
+  sendChat(ui.el.menuChatIn.value);
+  ui.el.menuChatIn.value = '';
+});
+
+// A page left open across a deploy reconnects to the new server, which says
+// which build it ships: if that isn't this page's, offer a refresh. Pages
+// without a connection ask now and then.
+function checkBuild(build) {
+  if (!build || BUILD === 'dev' || build === BUILD) return;
+  ui.showUpdate(() => location.reload());
+}
+setInterval(() => {
+  if (net.online || document.hidden) return;
+  fetch('/version', { cache: 'no-store' })
+    .then((r) => r.json())
+    .then((v) => checkBuild(v.build))
+    .catch(() => {});
+}, 5 * 60 * 1000);
 
 function esc(s) {
   return String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
@@ -727,11 +770,7 @@ addEventListener('keydown', (e) => {
   const chat = ui.el.chatIn;
   if (e.target === chat) {
     if (e.key === 'Enter') {
-      const text = chat.value.trim();
-      if (text) {
-        net.send({ t: 'chat', text });
-        ui.chat(me.name, me.kit, text);
-      }
+      sendChat(chat.value);
       chat.value = '';
       chat.hidden = true;
       ui.el.hChat.classList.remove('open');

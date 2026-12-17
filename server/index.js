@@ -12,6 +12,14 @@ const DIST = join(__dirname, '..', 'dist');
 const PORT = Number(process.env.PORT) || 8080;
 const TICK_HZ = 20;
 const MAX_PER_ROOM = 16;
+const CHAT_KEEP = 30;
+
+// which build of the client this server ships (see vite.config.js): pages
+// running an older one are told a new version is out
+let BUILD = null;
+readFile(join(DIST, 'build.json'), 'utf8')
+  .then((t) => (BUILD = JSON.parse(t).build ?? null))
+  .catch(() => {});
 
 const MIME = {
   '.html': 'text/html; charset=utf-8',
@@ -32,6 +40,10 @@ const server = createServer(async (req, res) => {
   if (url.pathname === '/healthz') {
     res.writeHead(200, { 'content-type': 'text/plain' });
     return res.end('ok');
+  }
+  if (url.pathname === '/version') {
+    res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' });
+    return res.end(JSON.stringify({ build: BUILD, online: onlineCount() }));
   }
   if (url.pathname === '/api/rooms') {
     const list = [...rooms.values()].map((r) => ({ id: r.id, players: r.players.size, seed: r.seed }));
@@ -57,7 +69,7 @@ const server = createServer(async (req, res) => {
     const headers = { 'content-type': MIME[ext] || 'application/octet-stream' };
     if (file.includes(`${join('dist', 'assets')}`) || ext === '.glb' || ext === '.woff2') {
       headers['cache-control'] = 'public, max-age=604800';
-    }
+    } else if (ext === '.html') headers['cache-control'] = 'no-cache';
     res.writeHead(200, headers);
     res.end(body);
   } catch {
@@ -77,11 +89,34 @@ function newSeed() {
 function getRoom(id) {
   let r = rooms.get(id);
   if (!r) {
-    r = { id, seed: newSeed(), players: new Map(), boards: new Map(), votes: new Set(), voteTimer: null };
+    r = { id, seed: newSeed(), players: new Map(), pending: 0, boards: new Map(), votes: new Set(), voteTimer: null, chat: [] };
     rooms.set(id, r);
   }
   return r;
 }
+
+// The public hill is split into rooms of up to 16 (public, public-2, ...):
+// a new rider goes into the first one with space. They all share one chat.
+const isPublic = (room) => room.public;
+const publicChat = [];
+function publicRoom() {
+  for (let n = 1; ; n++) {
+    const r = getRoom(n === 1 ? 'public' : `public-${n}`);
+    r.public = true;
+    if (r.players.size + r.pending < MAX_PER_ROOM) return r;
+  }
+}
+
+function sendChat(room, msg) {
+  const log = isPublic(room) ? publicChat : room.chat;
+  log.push(msg);
+  if (log.length > CHAT_KEEP) log.shift();
+  const data = JSON.stringify(msg);
+  for (const r of isPublic(room) ? [...rooms.values()].filter(isPublic) : [room]) {
+    for (const p of r.players.values()) if (p.ws.readyState === 1) p.ws.send(data);
+  }
+}
+
 
 function board(room) {
   return room.boards.get(room.seed) || [];
@@ -138,8 +173,9 @@ const wss = new WebSocketServer({ server, path: '/ws', maxPayload: 8 * 1024 });
 wss.on('connection', (ws, req) => {
   const url = new URL(req.url, 'http://x');
   const roomId = clean(url.searchParams.get('room') || 'public', 24).toLowerCase() || 'public';
-  const room = getRoom(roomId);
-  if (room.players.size >= MAX_PER_ROOM) {
+  // "public-N" can't be asked for directly: those are overflow rooms
+  const room = roomId === 'public' || /^public-\d+$/.test(roomId) ? publicRoom() : getRoom(roomId);
+  if (room.players.size + room.pending >= MAX_PER_ROOM) {
     send(ws, { t: 'full' });
     return ws.close();
   }
@@ -152,9 +188,11 @@ wss.on('connection', (ws, req) => {
     bike: 'ridge',
     rec: null,
     joined: false,
+    pending: true,
     msgCount: 0,
     lastChat: 0,
   };
+  room.pending++;
   ws.isAlive = true;
   ws.on('pong', () => (ws.isAlive = true));
 
@@ -184,6 +222,8 @@ wss.on('connection', (ws, req) => {
         p.bike = typeof m.bike === 'string' && /^[a-z]{1,12}$/.test(m.bike) ? m.bike : 'ridge';
         if (!p.joined) {
           p.joined = true;
+          if (p.pending) room.pending--;
+          p.pending = false;
           room.players.set(p.id, p);
           send(ws, {
             t: 'welcome',
@@ -192,6 +232,10 @@ wss.on('connection', (ws, req) => {
             seed: room.seed,
             players: [...room.players.values()].filter((o) => o.id !== p.id).map(publicPlayer),
             board: board(room),
+            build: BUILD,
+            online: onlineCount(),
+            public: !!room.public,
+            chat: isPublic(room) ? publicChat : room.chat,
           });
           broadcast(room, { t: 'join', player: publicPlayer(p) }, p.id);
         } else {
@@ -230,8 +274,11 @@ wss.on('connection', (ws, req) => {
         const now = Date.now();
         if (!p.joined || now - p.lastChat < 800) return;
         p.lastChat = now;
-        const text = String(m.text ?? '').slice(0, 140).trim();
-        if (text) broadcast(room, { t: 'chat', id: p.id, name: p.name, color: p.color, text });
+        const text = String(m.text ?? '')
+          .replace(/[\u0000-\u001f\u007f]/g, '')
+          .slice(0, 140)
+          .trim();
+        if (text) sendChat(room, { t: 'chat', id: p.id, name: p.name, color: p.color, text });
         break;
       }
       case 'event': {
@@ -248,11 +295,13 @@ wss.on('connection', (ws, req) => {
   });
 
   ws.on('close', () => {
+    if (p.pending) room.pending--;
+    p.pending = false;
     if (room.players.delete(p.id)) broadcast(room, { t: 'leave', id: p.id });
     room.votes.delete(p.id);
     if (room.players.size === 0 && room.id !== 'public') {
       setTimeout(() => {
-        if (room.players.size === 0) rooms.delete(room.id);
+        if (room.players.size === 0 && !room.pending && rooms.get(room.id) === room) rooms.delete(room.id);
       }, 10 * 60 * 1000);
     }
   });
@@ -289,6 +338,21 @@ setInterval(() => {
     }
   }
 }, 1000 / TICK_HZ);
+
+// riders online across the whole server, pushed to everyone when it changes
+function onlineCount() {
+  let n = 0;
+  for (const r of rooms.values()) n += r.players.size;
+  return n;
+}
+let lastOnline = -1;
+setInterval(() => {
+  const n = onlineCount();
+  if (n === lastOnline) return;
+  lastOnline = n;
+  const data = JSON.stringify({ t: 'online', n });
+  for (const r of rooms.values()) for (const p of r.players.values()) if (p.ws.readyState === 1) p.ws.send(data);
+}, 3000);
 
 // drop dead connections
 setInterval(() => {
