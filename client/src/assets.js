@@ -5,7 +5,7 @@ import { addSheen } from './matte.js';
 import { bikeById } from './bikes.js';
 import { BUILD } from './build.js';
 
-const VCOL = new Set(['Bark', 'BarkDead', 'BirchBark', 'Needles', 'Leaves', 'Rock', 'GrassBlade', 'Wood', 'Sandstone']);
+const VCOL = new Set(['Bark', 'BarkDead', 'BirchBark', 'Needles', 'Leaves', 'Rock', 'GrassBlade', 'Wood', 'Sandstone', 'Foam']);
 export const wind = { value: 0 };
 
 const loader = new GLTFLoader();
@@ -499,6 +499,8 @@ export function bannerTexture(top, bottom, accent = '#E5531A') {
 export function buildStructures(track, env, scene) {
   const group = new THREE.Group();
   group.name = 'structures';
+  parkFx.update = () => {};
+  parkFx.splash = () => {};
   const gateNode = env.getObjectByName('Gate');
   for (const g of track.gates) {
     const gate = gateNode.clone(true);
@@ -544,8 +546,180 @@ export function buildStructures(track, env, scene) {
     }
   });
   group.add(hut);
+  if (track.layout) buildPark(track, env, group);
   scene.add(group);
   return group;
+}
+
+// ------------------------------------------------------------ bike park
+const FOAM_COLS = [['#2F6DB5', 4], ['#E8C431', 3], ['#C9452F', 2], ['#DEDCD2', 2], ['#E5531A', 1.5], ['#3E9A5C', 1]];
+const _m = new THREE.Matrix4();
+const _q = new THREE.Quaternion();
+const _e = new THREE.Euler();
+const _p = new THREE.Vector3();
+const _s = new THREE.Vector3(1, 1, 1);
+const _up = new THREE.Vector3();
+const _fw = new THREE.Vector3();
+const _rt = new THREE.Vector3();
+
+function instanced(env, name, list, shadows) {
+  const out = [];
+  for (const part of proto(env, name)) {
+    const im = new THREE.InstancedMesh(part.geometry, part.material, list.length);
+    list.forEach((m, i) => im.setMatrixAt(i, m));
+    im.castShadow = shadows;
+    im.receiveShadow = true;
+    im.computeBoundingSphere();
+    out.push(im);
+  }
+  return out;
+}
+
+// foam blocks that bounce when a rider lands among them (see parkFx)
+export const parkFx = {
+  cubes: null,
+  update() {},
+  splash() {},
+};
+
+function buildPark(track, env, group) {
+  let seed = 77;
+  const rnd = () => ((seed = (seed * 16807) % 2147483647) - 1) / 2147483646;
+  // -------- foam pits: timber-walled boxes filled with tinted blocks
+  for (const pit of track.pits) {
+    const zc = pit.z0 + pit.len / 2;
+    const dx = track.trailDX(zc);
+    const k = Math.hypot(1, dx);
+    const hw = track.halfWidth(zc) + 1.15;
+    const rim = (z) => track.heightAt(track.trailX(z) + (hw + 0.6) * k, z);
+    const rimY = Math.max(rim(pit.z0 - 1), track.heightAt(track.trailX(pit.z0 - 1), pit.z0 - 1));
+    const boards = [];
+    const put = (x, y, z, yaw) => {
+      _q.setFromEuler(_e.set(0, yaw, 0));
+      boards.push(new THREE.Matrix4().compose(_p.set(x, y, z), _q, _s));
+    };
+    // sides: one 2 m bay at a time, cap flush with the ground outside
+    for (let z = pit.z0 - 0.45 + 1; z < pit.z0 + pit.len + 0.45; z += 2) {
+      const tx = track.trailX(z);
+      for (const sd of [-1, 1]) {
+        const x = tx + sd * hw * k;
+        put(x, track.heightAt(x + sd * 0.8, z) - 0.28, z, -sd * Math.PI / 2);
+      }
+    }
+    // ends: across the line
+    for (const [z, yaw] of [[pit.z0 - 0.45, 0], [pit.z0 + pit.len + 0.45, Math.PI]]) {
+      const tx = track.trailX(z);
+      const out = yaw ? 0.8 : -0.8;
+      for (let u = -hw + 1; u < hw; u += 2) put(tx + u * k, track.heightAt(tx + u * k, z + out) - 0.28, z, yaw);
+    }
+    for (const im of instanced(env, 'PitBoard', boards, true)) group.add(im);
+
+    // the fill: a packed top layer and a looser one under it
+    const cubes = [];
+    for (const [layer, gap, dy] of [[0, 0.5, 0.42], [1, 0.62, 0.9]]) {
+      for (let s = 0.35; s < pit.len - 0.25; s += gap) {
+        const z = pit.z0 + s;
+        const tx = track.trailX(z);
+        for (let u = -hw + 0.3; u < hw - 0.25; u += gap) {
+          const x = tx + (u + (rnd() - 0.5) * gap * 0.5) * k;
+          const zz = z + (rnd() - 0.5) * gap * 0.5;
+          // heaped a little in the middle, as if raked
+          const heap = 0.12 * Math.cos((u / hw) * 1.4) * Math.sin((s / pit.len) * Math.PI);
+          const y = rimY - dy - rnd() * 0.28 + heap - layer * 0.1;
+          cubes.push({ x, y, z: zz, rx: (rnd() - 0.5) * 1.4, ry: rnd() * Math.PI * 2, rz: (rnd() - 0.5) * 1.4, s: 0.85 + rnd() * 0.35, vy: 0, dy: 0, spin: 0 });
+        }
+      }
+    }
+    const tot = FOAM_COLS.reduce((a, c) => a + c[1], 0);
+    const col = new THREE.Color();
+    const mats = cubes.map((c) => {
+      _q.setFromEuler(_e.set(c.rx, c.ry, c.rz));
+      return new THREE.Matrix4().compose(_p.set(c.x, c.y, c.z), _q, _s.set(c.s, c.s, c.s));
+    });
+    _s.set(1, 1, 1);
+    const ims = instanced(env, 'FoamCube', mats, false);
+    for (const im of ims) {
+      im.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+      for (let i = 0; i < cubes.length; i++) {
+        let r = rnd() * tot;
+        let hex = FOAM_COLS[0][0];
+        for (const [h, w] of FOAM_COLS) if ((r -= w) <= 0) { hex = h; break; }
+        im.setColorAt(i, col.set(hex));
+      }
+      group.add(im);
+    }
+    setupFoamFx(cubes, ims);
+  }
+
+  // -------- wall rides: decked in timber boards laid along the line
+  const planks = [];
+  for (const b of track.bends) {
+    if (!b.wall) continue;
+    let row = 0;
+    // 1.2 m boards (the model's 2.4 m, halved) hug the curve; rows staggered
+    for (let z0 = b.z0; z0 < b.z1; z0 += 1.2) {
+      for (let u = 1.0; u < 6.2; u += 0.2) {
+        row++;
+        const z = z0 + (row % 2) * 0.6;
+        const w = track.wallAt(z);
+        if (!w || w.e < 0.3) continue;
+        const hw = track.halfWidth(z) + 1.8 * w.e;
+        if (u > hw - 0.1) continue;
+        const dx = track.trailDX(z);
+        const k = Math.hypot(1, dx);
+        const x = track.trailX(z) + w.side * u * k;
+        // central differences: the wall is smooth, and the board should
+        // follow its curve rather than the gentler-side rule physics uses
+        const h = (xx, zz) => track.heightAt(xx, zz);
+        _up.set(h(x - 0.15, z) - h(x + 0.15, z), 0.3, h(x, z - 0.15) - h(x, z + 0.15)).normalize();
+        _fw.set(dx, 0, 1).normalize();
+        _fw.addScaledVector(_up, -_fw.dot(_up)).normalize();
+        _rt.crossVectors(_up, _fw);
+        _m.makeBasis(_rt, _up, _fw);
+        _q.setFromRotationMatrix(_m);
+        planks.push(new THREE.Matrix4().compose(_p.set(x, track.heightAt(x, z) + 0.04, z), _q, _s.set(1, 1, 0.5)));
+      }
+    }
+  }
+  _s.set(1, 1, 1);
+  if (planks.length) for (const im of instanced(env, 'WallPlank', planks, false)) group.add(im);
+}
+
+function setupFoamFx(cubes, ims) {
+  const live = new Set();
+  parkFx.cubes = cubes;
+  parkFx.splash = (pos, speed) => {
+    const r = 1.6 + Math.min(speed, 20) * 0.06;
+    cubes.forEach((c, i) => {
+      const d = Math.hypot(c.x - pos.x, c.z - pos.z);
+      if (d > r) return;
+      const f = 1 - d / r;
+      c.vy = Math.max(c.vy, (1.5 + speed * 0.22) * f * (0.6 + Math.random() * 0.6));
+      c.spin = (Math.random() - 0.5) * 9 * f;
+      live.add(i);
+    });
+  };
+  parkFx.update = (dt) => {
+    if (!live.size) return;
+    for (const i of live) {
+      const c = cubes[i];
+      c.vy -= 9.8 * dt;
+      c.dy += c.vy * dt;
+      c.rx += c.spin * dt;
+      if (c.dy < 0) {
+        // back in the pile, with a soft bounce or two
+        c.dy = 0;
+        c.vy = Math.abs(c.vy) > 0.8 ? -c.vy * 0.25 : 0;
+        c.spin *= 0.4;
+        if (!c.vy) live.delete(i);
+      }
+      _q.setFromEuler(_e.set(c.rx, c.ry, c.rz));
+      _m.compose(_p.set(c.x, c.y + c.dy, c.z), _q, _s.set(c.s, c.s, c.s));
+      for (const im of ims) im.setMatrixAt(i, _m);
+    }
+    _s.set(1, 1, 1);
+    for (const im of ims) im.instanceMatrix.needsUpdate = true;
+  };
 }
 
 export { KICKER };

@@ -299,6 +299,8 @@ export class UI {
   setTrack(track) {
     for (const b of this.el.maps.children) b.setAttribute('aria-current', String(b.dataset.id === track.map.id));
     this.el.maps.dataset.map = track.map.id;
+    // the bike park has one hand-built layout: no other line to roll
+    this.el.btnReroll.hidden = !!track.map.fixed;
     this.el.trackName.textContent = track.name;
     this.el.trackNo.textContent = track.number;
     this.el.stLen.innerHTML = `${(track.length / 1000).toFixed(2)}<small>km</small>`;

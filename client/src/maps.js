@@ -1,5 +1,5 @@
 // Mountains to ride. Every track is generated from a seed; the seed also
-// picks the map (seed % MAPS.length), so rooms, leaderboards and invite
+// picks the map (seed % the number of generated maps; the bike park is one fixed seed), so rooms, leaderboards and invite
 // links keep working with a single number.
 //
 // track:  how the line is cut (grade, width, how twisty, which features)
@@ -155,14 +155,81 @@ export const MAPS = [
       noun: ['Hollow', 'Wood', 'Dell', 'Glade', 'Brook', 'Run', 'Gill', 'Coppice', 'Lane', 'Combe', 'Thicket'],
     },
   },
+  {
+    // hand-built: one fixed layout (see track.js for the shapes)
+    id: 'bikepark',
+    name: 'Bike Park',
+    blurb: 'Hand-built freeride park. Jump lines, wall rides, a big drop and a foam pit.',
+    fixed: true,
+    track: {
+      grade: [0.125, 0.125],
+      length: [1290, 1290],
+      width: 3.6,
+      twist: 0,
+      feats: {},
+      gap: [0, 0],
+    },
+    layout: {
+      checkpoints: [345, 700, 1010],
+      // lateral S-bends: z0..z1 shifts the line by dx; wall: banked into a wall ride
+      bends: [
+        { z0: 245, z1: 335, dx: 22 },
+        { z0: 522, z1: 612, dx: -30, wall: true },
+        { z0: 788, z1: 868, dx: 20 },
+        { z0: 1092, z1: 1162, dx: -14 },
+      ],
+      // k scales a feature's length (bigger jumps for the same shape)
+      features: [
+        { type: 'table', z0: 70, h: 1.8, k: 1, name: 'Jump line' },
+        { type: 'table', z0: 118, h: 2.1, k: 1.15 },
+        { type: 'table', z0: 170, h: 2.5, k: 1.3 },
+        { type: 'double', z0: 375, h: 1.7, k: 1 },
+        { type: 'double', z0: 428, h: 2.0, k: 1.15 },
+        { type: 'kicker', z0: 488 },
+        { type: 'drop', z0: 618, h: 2.2, k: 0.9, name: 'Step-down' },
+        { type: 'drop', z0: 728, h: 4.2, k: 1.3, name: 'The big drop' },
+        { type: 'rollers', z0: 880 },
+        { type: 'table', z0: 925, h: 3.4, k: 1.6, name: 'Big table' },
+        { type: 'double', z0: 1040, h: 2.2, k: 1.3 },
+        { type: 'kicker', z0: 1186 },
+        { type: 'foam', z0: 1196, len: 34, depth: 1.6, name: 'Foam pit' },
+      ],
+    },
+    props: {
+      forest: 0.55,
+      trees: [['PineA', 0.4], ['PineB', 0.3], ['Birch', 0.22], ['PineC', 0.08]],
+      grass: 1.1,
+      bush: 'Fern',
+      bushRate: 0.08,
+      rocks: 0.5,
+      logs: false,
+      tall: null,
+    },
+    look: {
+      grassA: '#5C7A34', grassB: '#7E9244', grassDry: '#A09A5A', forest: '#46512E',
+      dirt: '#7A5A3C', dirtDark: '#57402B', dirtLight: '#9A7650',
+      rock: '#7E7A71', rockDark: '#5E5B55', snow: '#E9ECEE', snowLine: [9999, 9999],
+      haze: '#CBD6D2', zenith: '#3D74B0', mid: '#8EB8D6', skyGround: '#8C977E',
+      sun: '#FFF3DE', sunI: 3.2, sunDir: [0.5, 0.66, 0.56],
+      hemiSky: '#B8D0E6', hemiGround: '#5A6040', hemiI: 1.2, fogNear: 150,
+      far: '#55708A', farSnow: '#E4E9EE', dust: [0.56, 0.44, 0.32], spray: [0.4, 0.44, 0.28], farSnowLine: 420,
+      tint: { GrassBlade: '#D8E2A0' },
+    },
+    names: { adj: ['Main'], noun: ['Line'] },
+  },
 ];
 
-export const mapOf = (seed) => MAPS[(seed >>> 0) % MAPS.length];
+// generated maps take turns by seed; the bike park is one fixed seed
+export const PARK_SEED = 0xb1ce0001;
+const GEN = MAPS.filter((m) => !m.fixed);
+export const mapOf = (seed) => ((seed >>> 0) === PARK_SEED ? mapById('bikepark') : GEN[(seed >>> 0) % GEN.length]);
 export const mapById = (id) => MAPS.find((m) => m.id === id) || MAPS[0];
 
 // a fresh seed on the given map
 export function seedFor(mapId) {
-  const i = Math.max(0, MAPS.findIndex((m) => m.id === mapId));
-  const base = Math.floor(Math.random() * Math.floor(0xffffffff / MAPS.length));
-  return (base * MAPS.length + i) >>> 0;
+  if (mapId === 'bikepark') return PARK_SEED;
+  const i = Math.max(0, GEN.findIndex((m) => m.id === mapId));
+  const base = Math.floor(Math.random() * Math.floor(0xffffffff / GEN.length));
+  const s = (base * GEN.length + i) >>> 0;
+  return s === PARK_SEED ? s - GEN.length : s;
 }

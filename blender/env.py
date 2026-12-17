@@ -4,7 +4,8 @@ at its base, so the game can instance them directly.
 PineA/B/C, PineDead, Birch, RockA/B/C, Log, Stump, Grass, Fern,
 Kicker (4.5 m long, 2.6 m wide, 1.4 m lip; deck height h = H * t^2),
 Gate (10 m wide arch with a 'Banner' material for painted text),
-Stake (course marker), StartHut."""
+Stake (course marker), StartHut,
+FoamCube, PitBoard, WallPlank (bike park: foam pit and wall rides)."""
 import math
 import os
 import random
@@ -36,6 +37,7 @@ def M():
         flag=mat("Flag", "#E5531A", 0.7, double=True),
         tin=mat("Tin", "#7E8288", 0.45, 0.7),
         sand=mat("Sandstone", "#FFFFFF", 0.92, vcol=True),
+        foam=mat("Foam", "#FFFFFF", 1.0, vcol=True),
     )
 
 
@@ -455,6 +457,62 @@ def start_hut(name, mm):
     return o
 
 
+def foam_cube(name, mm, size=0.5):
+    """Soft foam block for the pit: well-rounded, a little squashed and lumpy.
+    White, so the game tints each one with an instance colour."""
+    o = box(name, (size, size, size * 0.92), loc=(0, 0, size * 0.46), bev=size * 0.16, segs=3)
+    me = o.data
+    for v in me.vertices:
+        co = v.co
+        d = noise.noise(Vector((co.x * 7 + 3, co.y * 7, co.z * 7))) * 0.018
+        squash = 1 - 0.06 * max(0, co.z - size * 0.6) / size
+        v.co = Vector((co.x * squash + co.x * d * 4, co.y * squash + co.y * d * 4, co.z + d))
+    smooth(o, 50)
+    set_mat(o, mm["foam"])
+
+    def col(co, n):
+        # open-cell foam: slightly darker pores, lighter top
+        k = 0.82 + 0.1 * n.z + 0.06 * noise.noise(Vector((co.x * 40, co.y * 40, co.z * 40)))
+        return (k, k, k)
+
+    vcolor(o, col)
+    return o
+
+
+def pit_board(name, mm, L=2.0, depth=1.95):
+    """One bay of the foam pit's timber retaining wall. Origin at the rim;
+    the boarded face looks along -Y (three.js +Z, into the pit), posts behind."""
+    parts = []
+    n = 6
+    ph = (depth + 0.2) / n
+    for i in range(n):
+        z = 0.2 - (i + 0.5) * ph
+        parts.append(box("board", (L - 0.01, 0.05, ph - 0.018), loc=(0, 0.025, z), bev=0.008, segs=1, m=mm["wood"]))
+    for x in (-L / 2 + 0.05, L / 2 - 0.05):
+        parts.append(box("post", (0.11, 0.11, depth + 0.42), loc=(x, 0.11, 0.21 - (depth + 0.42) / 2 + 0.01), bev=0.01, segs=1, m=mm["wood"]))
+    parts.append(box("cap", (L, 0.22, 0.07), loc=(0, 0.07, 0.24), bev=0.012, segs=1, m=mm["wood"]))
+    o = join(parts, name)
+
+    def col(co, n):
+        k = 0.74 + 0.32 * noise.noise(Vector((co.x * 0.6 + 4, co.y * 8, co.z * 9)))
+        return (k, k * 0.96, k * 0.9)
+
+    vcolor(o, col)
+    return o
+
+
+def wall_plank(name, mm, L=2.4, W=0.2, T=0.05):
+    """A deck board for the wall rides, laid along the line (three.js +Z).
+    Origin at the middle of its underside."""
+    o = box(name, (W - 0.012, L - 0.02, T), loc=(0, 0, T / 2), bev=0.008, segs=1, m=mm["wood"])
+    def col(co, n):
+        k = 0.8 + 0.28 * noise.noise(Vector((co.x * 9, co.y * 0.7, co.z * 9)))
+        return (k, k * 0.95, k * 0.88)
+
+    vcolor(o, col)
+    return o
+
+
 def juniper(name, mm, seed):
     """Desert juniper: short twisted trunk, flat blue-grey foliage pads."""
     R.seed(seed)
@@ -598,6 +656,10 @@ def main(out):
         sage("Sage", mm, 2),
         hoodoo("Hoodoo", mm, 1, height=7.5),
         hoodoo("HoodooB", mm, 4, height=11.0),
+        # bike park
+        foam_cube("FoamCube", mm),
+        pit_board("PitBoard", mm),
+        wall_plank("WallPlank", mm),
     ]
     # line them up for previewing; the game ignores object positions
     for i, o in enumerate(items):

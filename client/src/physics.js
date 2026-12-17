@@ -83,6 +83,9 @@ export class BikePhysics {
     this.superman = 0;
     this.trick = null;
     this.speed = 0;
+    this.foamT = 0;
+    this.foamDone = false;
+    this.foamPit = null;
     this.whip = 0; // -1..1, bike kicked sideways under the rider (visual)
     this.wheelie = 0; // nose-up angle on the back wheel
     this.wheelieT = 0;
@@ -141,6 +144,14 @@ export class BikePhysics {
     if (this.bailed) return;
     this.throttle += ((inp.throttle ? 1 : 0) - this.throttle) * Math.min(1, dt * 8);
     this.brake = inp.brake ? 1 : 0;
+    // dropped into the foam pit: no crash, whatever the landing
+    const pit = this.track.pits.length ? this.track.foamAt(this.pos.x, this.pos.z) : null;
+    if (this.foamT > 0 || (pit && this.pos.y < this.track.heightAt(this.pos.x, pit.z0 - 1) - 0.25)) {
+      this._foam(dt, pit);
+      this.speed = this.vel.length();
+      this._chassis(dt);
+      return;
+    }
     if (this.grounded) this._ground(dt, inp);
     else this._air(dt, inp);
     this.speed = this.vel.length();
@@ -607,6 +618,44 @@ export class BikePhysics {
     this.yTPrev = (this.hfS + this.hrS) / 2;
     this.yTv = 0;
     this.events.push({ type: 'land', air, trick: t, sketch, impact });
+  }
+
+  // sinking through the foam: heavy drag, the bike keeps whatever angle it
+  // went in at, and once it has stopped the game lifts it out (event 'foamOut')
+  _foam(dt, pit) {
+    const v = this.vel;
+    const p = this.pos;
+    if (this.foamT === 0) {
+      this.events.push({ type: 'foam', trick: this.trick, air: this.airTime, speed: v.length() });
+      this.foamPit = pit;
+      this.whip = 0;
+      this.superman = 0;
+    }
+    this.foamT += dt;
+    this.grounded = false;
+    const k = Math.exp(-dt * 3.4);
+    v.x *= k;
+    v.z *= k;
+    v.y = v.y * Math.exp(-dt * 5) - 4 * dt;
+    p.addScaledVector(v, dt);
+    const tr = this.track;
+    const floor = tr.heightAt(p.x, p.z) + 0.45;
+    if (p.y < floor) {
+      p.y = floor;
+      v.y = Math.max(0, v.y);
+    }
+    // the timber walls keep you in
+    const f = this.foamPit;
+    if (f) p.z = clamp(p.z, f.z0 + 0.6, f.z0 + f.len - 0.6);
+    this.pitchRate *= Math.exp(-dt * 5);
+    this.yawRate *= Math.exp(-dt * 5);
+    this.pitch += this.pitchRate * dt;
+    this.yaw += this.yawRate * dt;
+    this._applyQuat();
+    if (this.foamT > 1.1 && v.length() < 1.2 && !this.foamDone) {
+      this.foamDone = true;
+      this.events.push({ type: 'foamOut', exitZ: f ? f.exitZ : p.z + 6 });
+    }
   }
 
   _wall(sp) {

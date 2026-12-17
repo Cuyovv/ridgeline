@@ -9,6 +9,13 @@ const TAU = Math.PI * 2;
 export const KICKER = { L: 4.5, W: 2.6, H: 1.4 }; // must match blender/env.py
 
 
+const BASE_LEN = { table: 30, double: 34, rollers: 36, drop: 36, kicker: 20 };
+// C2-smooth 0..1 step, so bends ease in without a kink in the banking
+const smoother = (a, b, x) => {
+  const t = clamp((x - a) / (b - a), 0, 1);
+  return t * t * t * (t * (t * 6 - 15) + 10);
+};
+
 export class Track {
   constructor(seed) {
     this.seed = seed >>> 0;
@@ -24,6 +31,9 @@ export class Track {
     this.length = Math.round(T.length[0] + rnd() * (T.length[1] - T.length[0]));
     this.grade = T.grade[0] + rnd() * (T.grade[1] - T.grade[0]);
 
+    const L = (this.layout = map.layout || null);
+    // the bike park's line is a straight fall line with hand-placed bends
+    this.bends = L ? L.bends : null;
     const tw = T.twist;
     this.cx = [
       { a: (38 + rnd() * 22) * Math.min(tw, 1.1), f: TAU / (560 + rnd() * 260), p: rnd() * TAU },
@@ -36,7 +46,8 @@ export class Track {
     ];
 
     this.startZ = 0;
-    this.checkpoints = [0.26, 0.51, 0.76].map((f) => Math.round(this.length * f));
+    this.checkpoints = L ? L.checkpoints : [0.26, 0.51, 0.76].map((f) => Math.round(this.length * f));
+    if (L) this.cy = [{ a: 2.2, f: TAU / 420, p: 0.6 }];
     this.finishZ = this.length;
     this.gates = [
       { z: 6, kind: 'start' },
@@ -57,6 +68,11 @@ export class Track {
 
   // ------------------------------------------------------------ centreline
   trailX(z) {
+    if (this.bends) {
+      let x = 0;
+      for (const b of this.bends) x += b.dx * smoother(b.z0, b.z1, z);
+      return x;
+    }
     let x = 0;
     for (const c of this.cx) x += c.a * Math.sin(c.f * z + c.p);
     // ease the line straight around the start so the start hut sits square
@@ -80,7 +96,44 @@ export class Track {
   }
 
   halfWidth(z) {
+    if (this.layout) return this.map.track.width + 0.3 * this.n.noise(z * 0.012, 3.7);
     return this.map.track.width + 0.8 * this.n.noise(z * 0.012, 3.7);
+  }
+
+  // wall-ride bends: 0..1 strength and which side (+1 = +v) the wall is on
+  wallAt(z) {
+    if (!this.bends) return null;
+    for (const b of this.bends) {
+      if (!b.wall || z < b.z0 - 2 || z > b.z1 + 2) continue;
+      const dx = this.trailDX(z);
+      const k = this.trailDDX(z) / Math.pow(1 + dx * dx, 1.5);
+      const e = clamp(Math.abs(k) * 70, 0, 1);
+      if (e < 0.01) return null;
+      return { e: e * e * (3 - 2 * e), side: k < 0 ? 1 : -1 };
+    }
+    return null;
+  }
+
+  // the wall's height above the plain trail at lateral offset v: a concave
+  // berm that steepens towards the top lip, like a quarter pipe
+  wallH(z, v, w = this.wallAt(z)) {
+    if (!w) return 0;
+    const hw = this.halfWidth(z);
+    const u = Math.min(v * w.side, hw + 1.6);
+    const a = 0.12 * w.e;
+    const t = Math.max(0, u + 2);
+    return a * (t * t - 4);
+  }
+
+  // inside the foam pit's footprint (null elsewhere)
+  foamAt(x, z) {
+    for (const f of this.pits) {
+      const s = z - f.z0;
+      if (s < 0 || s > f.len) continue;
+      if (Math.abs(this.trailDist(x, z)) > this.halfWidth(z) + 1) continue;
+      return f;
+    }
+    return null;
   }
 
   bendRadius(z) {
@@ -89,6 +142,7 @@ export class Track {
   }
 
   bank(z) {
+    if (this.layout && this.wallAt(z)) return 0;
     const dx = this.trailDX(z);
     const k = this.trailDDX(z) / Math.pow(1 + dx * dx, 1.5);
     return clamp(-k * 60, -0.3, 0.3);
@@ -96,6 +150,7 @@ export class Track {
 
   // ------------------------------------------------------------ features
   _buildFeatures() {
+    if (this.layout) return this._placeFeatures();
     const rnd = this.rnd;
     const f = [];
     const nearGate = (a, b) => this.gates.some((g) => g.z > a - 25 && g.z < b + 25);
@@ -103,7 +158,7 @@ export class Track {
     const types = Object.entries(this.map.track.feats);
     const [gap0, gap1] = this.map.track.gap;
     const tot = types.reduce((s, t) => s + t[1], 0);
-    const LEN = { table: 30, double: 34, rollers: 36, drop: 36, kicker: 20 };
+    const LEN = BASE_LEN;
     while (z < this.length - 90) {
       let r = rnd() * tot;
       let type = types[0][0];
@@ -128,6 +183,25 @@ export class Track {
       z += len + gap0 + rnd() * (gap1 - gap0);
     }
     this.features = f;
+    this.pits = [];
+    this._buildRamps();
+  }
+
+  // the bike park: every feature placed by hand (maps.js)
+  _placeFeatures() {
+    this.features = this.layout.features.map((d) => {
+      const k = d.k || 1;
+      const len = d.type === 'foam' ? d.len : (BASE_LEN[d.type] || 20) * k;
+      return { ...d, k, len, h: d.h ?? 1.6 };
+    });
+    this.pits = this.features
+      .filter((f) => f.type === 'foam')
+      .map((f) => ({ z0: f.z0, len: f.len, depth: f.depth, exitZ: f.z0 + f.len + 4 }));
+    this._buildRamps();
+  }
+
+  _buildRamps() {
+    const f = this.features;
     // wooden kickers get a ramp object; heightfield stays flat under them
     this.ramps = f
       .filter((x) => x.type === 'kicker')
@@ -147,8 +221,9 @@ export class Track {
   featureH(z) {
     let h = 0;
     for (const f of this.features) {
-      const s = z - f.z0;
-      if (s < 0 || s > f.len) continue;
+      if (z < f.z0 || z > f.z0 + f.len) continue;
+      // k stretches a feature lengthwise: same shape, longer gap
+      const s = (z - f.z0) / (f.k || 1);
       switch (f.type) {
         case 'table':
           if (s < 8) h += f.h * (s / 8) ** 2;
@@ -179,7 +254,7 @@ export class Track {
     for (const f of this.features) {
       const lip = f.type === 'table' ? 8 : f.type === 'double' ? 7 : f.type === 'drop' ? 32 : -1;
       if (lip < 0) continue;
-      const s = z - f.z0 - lip;
+      const s = z - f.z0 - lip * (f.k || 1);
       if (s > -3 && s < 2) return true;
     }
     return false;
@@ -210,13 +285,24 @@ export class Track {
     terrain += n.fbm(x * 0.013 + 31, z * 0.013, 3) * 3.2 * smoothstep(5, 35, au);
     terrain += n2.noise(x * 0.16, z * 0.16) * 0.16 + n.noise(x * 0.05 + 5, z * 0.05) * 0.55;
 
-    const hw = this.halfWidth(z);
+    let hw = this.halfWidth(z);
     const av = Math.abs(v);
+    // a wall ride's lip stands out past the trail edge on its side
+    const wall = this.layout ? this.wallAt(z) : null;
+    if (wall && v * wall.side > 0) hw += 1.8 * wall.e;
     if (av > hw + 6) return terrain;
     // groomed trail: features, berms, ruts
     let trail = base + this.featureH(z) + this.bank(z) * v - 0.12 + n.noise(z * 0.07, 7.3) * 0.22;
+    if (wall) trail += this.wallH(z, v, wall);
     trail -= 0.07 * (Math.exp(-(((v - 0.55) / 0.2) ** 2)) + Math.exp(-(((v + 0.55) / 0.2) ** 2)));
     trail += n2.noise(x * 0.35, z * 0.35) * 0.035;
+    for (const f of this.pits) {
+      const s = z - f.z0;
+      if (s < -0.5 || s > f.len + 0.5) continue;
+      // boxed pit with near-vertical timber walls
+      const m = smoothstep(-0.3, 0.3, s) * smoothstep(f.len + 0.3, f.len - 0.3, s) * (1 - smoothstep(hw + 0.7, hw + 1.1, av));
+      trail -= f.depth * m;
+    }
     const w = 1 - smoothstep(hw, hw + 6, av);
     return terrain + (trail - terrain) * w;
   }
@@ -271,8 +357,11 @@ export class Track {
 
   // 0 = groomed dirt, 1 = grass/forest floor
   surfaceAt(x, z) {
-    const d = Math.abs(this.trailDist(x, z));
-    return smoothstep(this.halfWidth(z) + 0.3, this.halfWidth(z) + 2.5, d);
+    const v = this.trailDist(x, z);
+    let hw = this.halfWidth(z);
+    const wall = this.layout ? this.wallAt(z) : null;
+    if (wall && v * wall.side > 0) hw += 1.8 * wall.e;
+    return smoothstep(hw + 0.3, hw + 2.5, Math.abs(v));
   }
 
   trailPoint(z) {
@@ -315,7 +404,9 @@ export class Track {
         // extra run-off on the outside of tight bends
         const bend = this.bank(zz);
         const outside = Math.sign(this.trailDist(x, zz)) === Math.sign(bend) ? Math.abs(bend) / 0.3 : 0;
-        if (v < hw + 2.2 + outside * 6 || startClear(x, zz) || gateClear(x, zz) || rampClear(x, zz)) continue;
+        // the park is cleared well back from the line so the features show
+        const wl = this.layout ? (this.wallAt(zz) ? 12 : 7) : 0;
+        if (v < hw + 2.2 + outside * 6 + wl || startClear(x, zz) || gateClear(x, zz) || rampClear(x, zz)) continue;
         const forest = smoothstep(-0.3, 0.35, n.fbm(x * 0.0075 + 40, zz * 0.0075, 3));
         let p = (0.06 + 0.5 * forest) * P.forest;
         if (v < hw + 9) p *= 0.55;
@@ -366,6 +457,12 @@ export class Track {
         const x = tx + side * off * Math.hypot(1, this.trailDX(z));
         const zz = z + (rnd() - 0.5);
         if (startClear(x, zz) && Math.abs(x - tx) < 8) continue;
+        if (this.layout) {
+          // nothing grows through the wall-ride boards or the foam
+          const w = this.wallAt(zz);
+          if (w && side === w.side && off < hw + 1.8 * w.e + 1.8) continue;
+          if (this.foamAt(x, zz) || this.pits.some((f) => zz > f.z0 - 1.5 && zz < f.z0 + f.len + 1.5 && off < hw + 2.2)) continue;
+        }
         const y = this.heightAt(x, zz);
         const item = { x, y, z: zz, s: 0.7 + rnd() * 0.8, r: rnd() * TAU };
         if (P.bush && rnd() < P.bushRate / (P.grass + P.bushRate) && off > hw + 3) ferns.push({ type: P.bush, ...item });

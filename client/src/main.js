@@ -2,7 +2,7 @@ import './style.css';
 import * as THREE from 'three';
 import { Track } from './track.js';
 import { buildTerrain, buildBackdrop, buildTape } from './terrain.js';
-import { loadAssets, buildProps, buildStructures, wind, setPropQuality, loadBike, tintEnv } from './assets.js';
+import { loadAssets, buildProps, buildStructures, wind, setPropQuality, loadBike, tintEnv, parkFx } from './assets.js';
 import { TIERS, guessTier } from './quality.js';
 import { BikeView, KITS } from './bikeview.js';
 import { BIKES, bikeById } from './bikes.js';
@@ -208,7 +208,7 @@ let board = [];
 const remotes = new Map();
 let sendAcc = 0;
 let soundOn = store.get('sound', true);
-const style = { drift: 0, flat: 0, wheelie: 0 };
+const style = { drift: 0, flat: 0, wheelie: 0, wall: 0 };
 
 // ------------------------------------------------------------------ net
 const net = new Net(ROOM, {
@@ -582,6 +582,17 @@ function handleEvents() {
       bailTimer = 2.4;
     } else if (e.type === 'hop') {
       audio.thud(0.2);
+    } else if (e.type === 'foam') {
+      // tricks into the pit still count; there's just nothing to crash on
+      score.land({ trick: e.trick, air: e.air, sketch: 0.2 });
+      parkFx.splash(phys.pos, e.speed);
+      audio.thud(0.25);
+      cam.kick(0.3);
+    } else if (e.type === 'foamOut') {
+      // lifted out onto the run-out, rolling
+      phys.reset(e.exitZ);
+      phys.vel.set(Math.sin(phys.yaw), 0, Math.cos(phys.yaw)).multiplyScalar(6);
+      cam.snap(phys);
     }
   }
   phys.events.length = 0;
@@ -600,6 +611,15 @@ function styleBonuses(dt) {
   else if (style.wheelie > 0) {
     if (style.wheelie > 1.2) score.add(`Wheelie ${style.wheelie.toFixed(1)}s`, Math.round(40 + style.wheelie * 55));
     style.wheelie = 0;
+  }
+  // riding high on a bike park wall
+  if (track.layout && phys.grounded && sp > 7) {
+    const w = track.wallAt(phys.pos.z);
+    if (w && track.wallH(phys.pos.z, track.trailDist(phys.pos.x, phys.pos.z), w) > 1.1) style.wall += dt;
+    else if (style.wall > 0) {
+      if (style.wall > 0.6) score.add('Wall ride', Math.round(80 + style.wall * 110));
+      style.wall = 0;
+    }
   }
   if (sp > 22) style.flat += dt;
   else style.flat = 0;
@@ -983,6 +1003,7 @@ function frame() {
   world[0]?.userData.update(camera.position);
   dust.trail(riding ? dt : 0, phys);
   dust.update(dt);
+  parkFx.update(dt);
   followSun(sun, phys.pos);
   // soft contact shadows stand in when shadow maps are off
   const blobs = !TIERS[gfx.tier].shadows;
