@@ -19,6 +19,14 @@ export const KITS = [
 const STEER_AXIS = new THREE.Vector3(0, Math.cos((27 * Math.PI) / 180), -Math.sin((27 * Math.PI) / 180));
 const X = new THREE.Vector3(1, 0, 0);
 const Z = new THREE.Vector3(0, 0, 1);
+const _we = new THREE.Euler(0, 0, 0, 'YXZ');
+const _wv = new THREE.Vector3();
+const _wq = new THREE.Quaternion();
+// a whip pivots the bike about the bars; the rider only follows a little
+const WHIP_PIVOT = new THREE.Vector3(0, 0.95, 0.3);
+const RIDER_PIVOT = new THREE.Vector3(0, 1.1, -0.15);
+// points kept out of the dirt while a crashed bike tumbles
+const _tp = new THREE.Vector3();
 
 function numberTexture(num, { bg = '#F2EFE7', fg = '#16171A', w = 256, h = 256, transparent = false, stroke = null } = {}) {
   const cv = document.createElement('canvas');
@@ -222,16 +230,21 @@ export class BikeView {
     this.steerNode.quaternion.setFromAxisAngle(STEER_AXIS, -a.steer * 1.4);
     // suspension travel comes from the physics' sprung chassis: the wheels
     // track the dirt, negative values hang the wheel out (air, dips)
-    const cf = (clamp(a.compF, -0.35, 1) * 0.15) / 0.89; // along the raked fork
-    const cr = clamp(a.compR, -0.35, 1) * 0.15;
+    const cf = (clamp(a.compF, -0.7, 1) * 0.15) / 0.89; // along the raked fork
+    const cr = clamp(a.compR, -0.7, 1) * 0.15;
     this.forkLower.position.copy(this.forkRest).addScaledVector(STEER_AXIS, cf);
     this.swingarm.rotation.x = cr / this.armLen;
     this.body.position.y = 0;
+    // whip: the bike lays over and its back end swings out, pivoting about
+    // the bars; the rider's hips and shoulders only follow a little
+    const w = clamp(a.whip || 0, -1, 1);
+    this._pivot(this.bike, WHIP_PIVOT, -w * 0.55, w * 1.05);
+    this._pivot(this.rider, RIDER_PIVOT, -w * 0.12, w * 0.22);
 
     // rider body targets (bike-local space)
     const P = this.pose;
     const k = Math.min(1, dt * 7);
-    const foreT = a.airborne ? clamp(-a.pitchRate * 0.025, -0.12, 0.1) : (a.throttle * 0.06 - a.brake * 0.13);
+    const foreT = (a.airborne ? clamp(-a.pitchRate * 0.025, -0.12, 0.1) : a.throttle * 0.06 - a.brake * 0.13) - (a.wheelie || 0) * 0.22;
     P.fore += (foreT - P.fore) * k;
     const crouchT = Math.max(a.preload * 0.22, Math.max(0, a.compF + a.compR) * 0.12) + (a.airborne ? 0.04 : 0);
     P.crouch += (crouchT - P.crouch) * Math.min(1, dt * 12);
@@ -254,13 +267,14 @@ export class BikeView {
     this.parts.Head.position.copy(neck);
     this.parts.Head.quaternion.setFromAxisAngle(X, lean * 0.25);
 
-    // arms -> grips
-    this.bike.updateMatrixWorld(true);
+    // arms -> grips (the rider group can be rotated off the bike by a whip,
+    // so targets are taken into the rider's space)
+    this.body.updateMatrixWorld(true);
     for (const side of ['L', 'R']) {
       const s = side === 'L' ? 1 : -1;
       const sh = T.w.copy(side === 'L' ? this.off.shoulderL : this.off.shoulderR).applyQuaternion(T.torsoQ).add(torsoPos);
       const g = (side === 'L' ? this.gripL : this.gripR).getWorldPosition(T.grip);
-      this.body.worldToLocal(g);
+      this.rider.worldToLocal(g);
       const pole = T.v.set(s * 1.0, -0.35, -0.5);
       solve2(sh, g, this.len.upper, this.len.fore, pole, T.mid);
       aim(this.parts['UpperArm' + side], sh, T.mid, T.q2.identity() && T.v.set(0, 0, 1));
@@ -269,6 +283,10 @@ export class BikeView {
       const hip = T.w.copy(side === 'L' ? this.off.hipL : this.off.hipR).applyQuaternion(T.pelvisQ).add(pel);
       const peg = side === 'L' ? this.pegL : this.pegR;
       const ank = T.ank.set(peg.x, peg.y + 0.085, peg.z - 0.1);
+      if (w) {
+        this.bike.localToWorld(ank);
+        this.rider.worldToLocal(ank);
+      }
       if (sup > 0) ank.lerp(T.v.set(s * 0.24, 1.05 + sup * 0.1, -1.0), sup);
       const kneePole = T.v.set(s * 0.3, 0.1, 1);
       solve2(hip, ank, this.len.thigh, this.len.shin, kneePole, T.mid);
@@ -283,10 +301,20 @@ export class BikeView {
     }
   }
 
+  // rotate obj (yaw, then roll) about a point given in its parent's space
+  _pivot(obj, pivot, yaw, roll) {
+    if (!yaw && !roll && !obj.userData.pivoted) return;
+    obj.userData.pivoted = !!(yaw || roll);
+    _we.set(0, yaw, roll);
+    obj.quaternion.setFromEuler(_we);
+    obj.position.copy(pivot).sub(_wv.copy(pivot).applyQuaternion(obj.quaternion));
+  }
+
   // ---------------------------------------------------------------- bails
   // move the rider's parts into a free-floating world-space group
   detachRider(scene) {
     if (this.detached) return this.detached;
+    this._pivot(this.bike, WHIP_PIVOT, 0, 0);
     this.root.updateMatrixWorld(true);
     const g = new THREE.Group();
     g.position.setFromMatrixPosition(this.rider.matrixWorld);
@@ -348,10 +376,10 @@ export class BikeView {
     for (const b of [T.rider, T.bike]) {
       b.v.y -= 10.5 * dt;
       b.obj.position.addScaledVector(b.v, dt);
-      const h = this.ground ? this.ground(b.obj.position.x, b.obj.position.z) : 0;
-      const lift = b === T.rider ? 0.35 : 0.4;
-      if (b.obj.position.y < h + lift) {
-        b.obj.position.y = h + lift;
+      // every limb (or both wheels, bars and seat) stays above the dirt
+      const pen = this._tumblePen(b === T.rider);
+      if (pen > 0) {
+        b.obj.position.y += pen;
         if (b.v.y < 0) b.v.y *= -0.32;
         b.v.x *= 0.9;
         b.v.z *= 0.9;
@@ -371,6 +399,39 @@ export class BikeView {
       o.rotation.x += Math.sin(tt + ph) * 3 * f * dt;
       o.rotation.z += Math.cos(tt * 0.7 + ph) * 2 * f * dt;
     }
+  }
+
+  // how far the lowest point of a tumbling body is into the ground
+  _tumblePen(rider) {
+    const ground = this.ground || (() => 0);
+    let pen = -Infinity;
+    const test = (obj, x, y, z, r) => {
+      _tp.set(x, y, z);
+      obj.localToWorld(_tp);
+      pen = Math.max(pen, ground(_tp.x, _tp.z) + r - _tp.y);
+    };
+    if (rider) {
+      this.detached.updateMatrixWorld(true);
+      for (const [n, o] of Object.entries(this.parts)) {
+        test(o, 0, 0, 0, n === 'Head' ? 0.14 : 0.08);
+        if (n === 'Head') test(o, 0, 0.24, 0, 0.12);
+      }
+    } else {
+      this.root.updateMatrixWorld(true);
+      const rf = this.spec.wheels[0];
+      const rr = this.spec.wheels[1];
+      for (const [o, r] of [[this.frontWheel, rf], [this.rearWheel, rr]]) {
+        // test a ring of points round the tyre
+        for (let k = 0; k < 8; k++) {
+          const a = (k / 8) * Math.PI * 2;
+          test(o, 0, Math.cos(a) * r, Math.sin(a) * r, 0.02);
+        }
+      }
+      test(this.gripL, 0, 0, 0, 0.05);
+      test(this.gripR, 0, 0, 0, 0.05);
+      test(this.bike, 0, this.seat.y, this.seat.z, 0.06);
+    }
+    return pen;
   }
 
   endTumble() {

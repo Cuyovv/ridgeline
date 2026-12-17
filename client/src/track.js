@@ -252,8 +252,10 @@ export class Track {
     const bx = h0 - this.groundAt(x - e, z);
     const az = this.groundAt(x, z + e) - h0;
     const bz = h0 - this.groundAt(x, z - e);
-    const gx = Math.abs(ax) < Math.abs(bx) ? ax : bx;
-    const gz = Math.abs(az) < Math.abs(bz) ? az : bz;
+    // a crest or a ramp's corner (steep down on both sides) reads as level
+    const pick = (a, b) => (a * b < 0 && Math.abs(a) > e * 1.5 && Math.abs(b) > e * 1.5 ? (a + b) / 2 : Math.abs(a) < Math.abs(b) ? a : b);
+    const gx = pick(ax, bx);
+    const gz = pick(az, bz);
     const nx = -gx;
     const ny = e;
     const nz = -gz;

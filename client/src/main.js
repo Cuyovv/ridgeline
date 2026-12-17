@@ -202,7 +202,7 @@ let board = [];
 const remotes = new Map();
 let sendAcc = 0;
 let soundOn = store.get('sound', true);
-const style = { drift: 0, flat: 0 };
+const style = { drift: 0, flat: 0, wheelie: 0 };
 
 // ------------------------------------------------------------------ net
 const net = new Net(ROOM, {
@@ -477,6 +477,11 @@ function styleBonuses(dt) {
     if (style.drift > 0.7) score.add('Drift', Math.round(60 + style.drift * 90));
     style.drift = 0;
   }
+  if (phys.grounded && phys.wheelie > 0.3) style.wheelie += dt;
+  else if (style.wheelie > 0) {
+    if (style.wheelie > 1.2) score.add(`Wheelie ${style.wheelie.toFixed(1)}s`, Math.round(40 + style.wheelie * 55));
+    style.wheelie = 0;
+  }
   if (sp > 22) style.flat += dt;
   else style.flat = 0;
   if (style.flat > 2.5) {
@@ -564,7 +569,7 @@ function updateRemotes(dt) {
       if (v.detached) v.attachRider();
       v.update(dt, {
         steer: an(0), compF: an(1), compR: an(2), throttle: an(3), brake: an(4), preload: an(5),
-        superman: an(6), airborne: an(7) > 0.5, pitchRate: an(8), speed: an(9),
+        superman: an(6), airborne: an(7) > 0.5, pitchRate: an(8), speed: an(9), whip: an(10), wheelie: an(11),
       });
     }
   }
@@ -581,7 +586,7 @@ function sendState(dt) {
     t: 's',
     p: root.position.toArray().map((x) => +x.toFixed(2)),
     q: root.quaternion.toArray().map((x) => +x.toFixed(3)),
-    a: [a.steer, a.compF, a.compR, a.throttle, a.brake, a.preload, a.superman, a.airborne ? 1 : 0, a.pitchRate, a.speed].map((x) => +x.toFixed(2)),
+    a: [a.steer, a.compF, a.compR, a.throttle, a.brake, a.preload, a.superman, a.airborne ? 1 : 0, a.pitchRate, a.speed, a.whip, a.wheelie].map((x) => +x.toFixed(2)),
     r: tr ? [...tr.position.toArray(), ...tr.quaternion.toArray()].map((x) => +x.toFixed(2)) : null,
     z: +phys.pos.z.toFixed(1),
     ts: Math.round(performance.now()),

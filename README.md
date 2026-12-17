@@ -25,7 +25,7 @@ other in real time, and races for the room's fastest time.
   | Ambergrove | Autumn birch in gold and red, low warm sun | Tight bends, lots of tabletops |
 - **Runs on modest hardware**: trees, rocks and logs ship with Blender-decimated LODs (`_LOD1`–`_LOD3`) picked per 32 m cell by distance, the terrain drops rows in the distance, only nearby props cast shadows, and the render resolution adapts to hold the frame rate. Graphics tiers (Auto picks one from the GPU and steps down if frames stay slow) go from High to Very low, which swaps shadow maps for soft contact shadows. Physics runs at a fixed 120 Hz with a sprung chassis on top, interpolated for display; remote riders are interpolated on the sender's clock
 - **Arcade physics** on an analytic height field: berms, tabletops, doubles, drops, rollers, wooden kickers, drifting, bunny hops
-- **Tricks**: backflips, frontflips, 360s, whips, superman. They chain into a Rep multiplier that you lose if you bail
+- **Tricks**: backflips, frontflips, 360s, whips, superman, wheelies. They chain into a Rep multiplier that you lose if you bail. The rider's head and body collide with the ground, so a flip that comes round short ends in a crash, not inside the hill
 - **Multiplayer**: Node + WebSocket rooms on the same port as the site. Private rooms by link, majority vote for a new track, per-track leaderboard, chat
 
 ## Controls
@@ -35,8 +35,9 @@ other in real time, and races for the room's fastest time.
 | W / ↑ | Throttle | Lean forward (front flip) |
 | S / ↓ | Brake / reverse | Lean back (backflip) |
 | A D / ← → | Steer | Spin |
-| Q / E | — | Whip left / right |
+| Q / E | — | Whip left / right (the bike kicks out sideways under you; straighten it before landing) |
 | Space | Hold to preload, release to hop | Superman (let go before landing) |
+| Shift | Hold to wheelie | |
 | R | Reset to trail | |
 | C | Camera (chase, far, helmet) | |
 | F | Frame-rate readout | |
@@ -44,7 +45,7 @@ other in real time, and races for the room's fastest time.
 | Enter | Chat | |
 | Esc | Pause | |
 
-Gamepads work too: left stick, RT/LT, A, LB/RB, Y to reset.
+Gamepads work too: left stick, RT/LT, A, B (wheelie), LB/RB, Y to reset.
 
 Let go of the pitch or spin input and the bike settles to the nearest landable angle.
 You still have to commit to the rotation.

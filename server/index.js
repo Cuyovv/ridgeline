@@ -195,7 +195,7 @@ wss.on('connection', (ws, req) => {
         p.state = {
           p: m.p.map((v) => Math.round(v * 100) / 100),
           q: m.q.map((v) => Math.round(v * 1000) / 1000),
-          a: Array.isArray(m.a) ? m.a.slice(0, 10).map((v) => (isNum(v) ? Math.round(v * 100) / 100 : 0)) : [],
+          a: Array.isArray(m.a) ? m.a.slice(0, 12).map((v) => (isNum(v) ? Math.round(v * 100) / 100 : 0)) : [],
           r: Array.isArray(m.r) && m.r.length === 7 && m.r.every(isNum) ? m.r.map((v) => Math.round(v * 100) / 100) : null,
           z: isNum(m.z) ? m.z : 0,
           ts: isNum(m.ts) ? Math.round(m.ts) : 0, // sender's clock, for smooth playback

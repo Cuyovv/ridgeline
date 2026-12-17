@@ -7,6 +7,7 @@ const KEYS = {
   whipL: ['KeyQ'],
   whipR: ['KeyE'],
   hop: ['Space'],
+  wheelie: ['ShiftLeft', 'ShiftRight'],
 };
 
 export class Input {
@@ -50,6 +51,7 @@ export class Input {
       pitch: 0,
       whip: 0,
       hop: false,
+      wheelie: false,
     };
     if (!this.enabled) return s;
     s.throttle = this.any(KEYS.throttle);
@@ -58,6 +60,7 @@ export class Input {
     s.pitch = (s.throttle ? 1 : 0) - (s.brake ? 1 : 0);
     s.whip = (this.any(KEYS.whipR) ? 1 : 0) - (this.any(KEYS.whipL) ? 1 : 0);
     s.hop = this.any(KEYS.hop);
+    s.wheelie = this.any(KEYS.wheelie);
 
     const pads = navigator.getGamepads ? navigator.getGamepads() : [];
     const pad = [...pads].find((p) => p && p.connected);
@@ -78,6 +81,7 @@ export class Input {
       if (b(4) > 0.5) s.whip = -1;
       if (b(5) > 0.5) s.whip = 1;
       if (b(0) > 0.5) s.hop = true;
+      if (b(1) > 0.5) s.wheelie = true;
       this.padButtons = { a: b(0) > 0.5, y: b(3) > 0.5, start: b(9) > 0.5, back: b(8) > 0.5, x: b(2) > 0.5 };
     }
     return s;

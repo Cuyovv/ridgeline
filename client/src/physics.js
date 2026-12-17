@@ -16,6 +16,8 @@ const C_Y = 30;
 const K_P = 300; // ~2.8 Hz pitch
 const C_P = 27; // m/s^2 of upward kick the suspension can soak up
 const TAU = Math.PI * 2;
+// how closely the dampers follow the ground's own motion (1 = exactly)
+const FF = 0.8;
 
 const _n = new THREE.Vector3();
 const _f = new THREE.Vector3();
@@ -94,6 +96,8 @@ export class BikePhysics {
     this.chOff = 0;
     this.chPOff = 0;
     this.drawF = 0;
+    this.yTPrev = this.chY;
+    this.yTv = 0;
     this._chassis(0);
     this.prevChY = this.drawY;
     this.prevDrawF = this.drawF;
@@ -166,9 +170,17 @@ export class BikePhysics {
     };
     if (this.grounded) {
       const yT = (this.hfS + this.hrS) / 2 - this.preload * 0.6 * TRAVEL;
-      this.chVy += (K_Y * (yT - this.chY) - C_Y * this.chVy) * dt;
+      // dampers work against motion relative to the ground under the bike,
+      // so a long slope or crest is followed without the chassis trailing
+      // behind it; only the bumps get soaked up
+      if (dt > 0) {
+        const r = (yT - this.yTPrev) / dt;
+        this.yTv += (clamp(r, -40, 40) - this.yTv) * Math.min(1, dt * 30);
+      }
+      this.yTPrev = yT;
+      this.chVy += (K_Y * (yT - this.chY) - C_Y * (this.chVy - this.yTv * FF)) * dt;
       this.chY += this.chVy * dt;
-      this.chPv += (K_P * wrap(this.pitchG - this.chP) - C_P * this.chPv) * dt;
+      this.chPv += (K_P * wrap(this.pitchG - this.chP) - C_P * (this.chPv - this.groundPitchRate * FF)) * dt;
       this.chP += this.chPv * dt;
       for (let it = 0; it < 3; it++) {
         // wheelie: rotate nose-up about the back tyre's contact
@@ -592,6 +604,8 @@ export class BikePhysics {
     this.chPv *= 0.5;
     this.lean = 0;
     this._updateGroundPose(1 / 120);
+    this.yTPrev = (this.hfS + this.hrS) / 2;
+    this.yTv = 0;
     this.events.push({ type: 'land', air, trick: t, sketch, impact });
   }
 
