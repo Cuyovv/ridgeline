@@ -6,6 +6,7 @@ import { extname, join, normalize, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { WebSocketServer } from 'ws';
 import { SNAP, encodeState, validRecord } from '../client/src/wire.js';
+import { MAPS, mapOf, seedFor } from '../client/src/maps.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const DIST = join(__dirname, '..', 'dist');
@@ -168,12 +169,149 @@ function startVote(room, p, proposal) {
   }, 30000);
 }
 
+// ------------------------------------------------------------------ races
+// Tab shows everyone online; clicking a rider challenges them on a map. If
+// they accept with a vote for a different map, a coin decides. Both are sent
+// to a private race room with a one-time ticket each; when both are in, a
+// countdown, then the first finish the server receives wins. Wins and losses
+// are kept per name (in memory, like the leaderboards).
+const players = new Map(); // id -> joined player, across every room
+const stats = new Map(); // name -> { w, l }
+const challenges = new Map();
+let nextChallenge = 1;
+const statOf = (name) => stats.get(name) || { w: 0, l: 0 };
+const isMap = (id) => typeof id === 'string' && MAPS.some((m) => m.id === id);
+const COUNTDOWN = 4000;
+// in a race that hasn't finished yet
+const racing = (p) => ['waiting', 'countdown', 'running'].includes(p.room.race?.state);
+
+function who() {
+  const list = [];
+  for (const p of players.values()) {
+    const r = p.room;
+    const st = statOf(p.name);
+    list.push({
+      ...publicPlayer(p),
+      map: mapOf(r.seed).id,
+      where: racing(p) ? 'race' : r.race ? 'raced' : r.public ? 'public' : 'private',
+      w: st.w,
+      l: st.l,
+    });
+  }
+  list.sort((a, b) => b.w - a.w || a.l - b.l || a.name.localeCompare(b.name));
+  return list.slice(0, 200);
+}
+
+function endChallenge(c, why) {
+  clearTimeout(c.timer);
+  if (!challenges.delete(c.id)) return;
+  const from = players.get(c.from);
+  const to = players.get(c.to);
+  if (from) send(from.ws, { t: 'challengeEnd', id: c.id, why, name: to?.name ?? c.toName, mine: true });
+  if (to) send(to.ws, { t: 'challengeEnd', id: c.id, why, name: from?.name ?? c.fromName, mine: false });
+}
+
+function dropChallengesOf(id) {
+  for (const c of [...challenges.values()]) if (c.from === id || c.to === id) endChallenge(c, 'gone');
+}
+
+function startRace(a, b, map, votes) {
+  const id = `race-${Math.random().toString(36).slice(2, 10)}`;
+  const room = getRoom(id);
+  room.seed = seedFor(map);
+  const slot = (p) => ({ ticket: Math.random().toString(36).slice(2, 12), name: p.name, pid: null, done: null, gone: null });
+  room.race = { state: 'waiting', map, slots: [slot(a), slot(b)], startAt: 0, winner: null };
+  room.race.timer = setTimeout(() => {
+    if (room.race.state === 'waiting') endRace(room, 'noshow');
+  }, 25000);
+  for (const [p, i] of [[a, 0], [b, 1]]) {
+    send(p.ws, { t: 'race', room: id, ticket: room.race.slots[i].ticket, seed: room.seed, map, votes, vs: room.race.slots[1 - i].name });
+  }
+}
+
+function raceJoined(room) {
+  const R = room.race;
+  if (R.state !== 'waiting' || !R.slots.every((s) => s.pid)) return;
+  clearTimeout(R.timer);
+  R.state = 'countdown';
+  broadcast(room, { t: 'raceCountdown', ms: COUNTDOWN });
+  R.timer = setTimeout(() => {
+    R.state = 'running';
+    R.startAt = Date.now();
+    broadcast(room, { t: 'raceGo' });
+    // nobody finishing in 15 minutes calls it off
+    R.timer = setTimeout(() => R.state === 'running' && endRace(room, 'timeout'), 15 * 60 * 1000);
+  }, COUNTDOWN);
+}
+
+function raceWon(room, winner, forfeit) {
+  const R = room.race;
+  const loser = R.slots.find((s) => s !== winner);
+  R.state = 'done';
+  R.winner = winner;
+  clearTimeout(R.timer);
+  const w = statOf(winner.name);
+  const l = statOf(loser.name);
+  stats.set(winner.name, { w: w.w + 1, l: w.l });
+  stats.set(loser.name, { w: l.w, l: l.l + 1 });
+  broadcast(room, { t: 'raceResult', winner: winner.name, loser: loser.name, wt: winner.ticket, time: winner.done?.time ?? null, forfeit: !!forfeit });
+}
+
+function endRace(room, why) {
+  const R = room.race;
+  if (!R || R.state === 'done' || R.state === 'void') return;
+  clearTimeout(R.timer);
+  R.state = 'void';
+  broadcast(room, { t: 'raceEnd', why });
+}
+
+function raceFinish(room, p, time) {
+  const R = room.race;
+  const slot = R.slots.find((s) => s.pid === p.id);
+  if (!slot || slot.done) return;
+  if (R.state === 'running') {
+    if ((Date.now() - R.startAt) / 1000 < 15) return; // can't be a real run
+    slot.done = { time };
+    raceWon(room, slot, false);
+  } else if (R.state === 'done') {
+    slot.done = { time };
+    broadcast(room, { t: 'raceTime', name: slot.name, time });
+  }
+}
+
+// a racer dropped: back within a few seconds and the race goes on,
+// otherwise the other rider takes it
+function raceLeft(room, p) {
+  const R = room.race;
+  const slot = R.slots.find((s) => s.pid === p.id);
+  if (!slot) return;
+  slot.pid = null;
+  if (R.state !== 'countdown' && R.state !== 'running') return;
+  clearTimeout(slot.gone);
+  slot.gone = setTimeout(() => {
+    if (slot.pid || (R.state !== 'countdown' && R.state !== 'running')) return;
+    const other = R.slots.find((s) => s !== slot);
+    if (other.pid) raceWon(room, other, true);
+    else endRace(room, 'void');
+  }, 8000);
+}
+
 const wss = new WebSocketServer({ server, path: '/ws', maxPayload: 8 * 1024 });
 
 wss.on('connection', (ws, req) => {
   const url = new URL(req.url, 'http://x');
   const roomId = clean(url.searchParams.get('room') || 'public', 24).toLowerCase() || 'public';
   // "public-N" can't be asked for directly: those are overflow rooms
+  if (roomId.startsWith('race-')) {
+    // race rooms take only their two racers, by ticket
+    const r = rooms.get(roomId);
+    const ticket = url.searchParams.get('ticket');
+    const slot = r?.race?.slots.find((s) => s.ticket === ticket);
+    if (!slot || slot.pid || r.race.state === 'void' || r.race.state === 'done') {
+      send(ws, { t: 'raceEnd', why: 'gone' });
+      return ws.close();
+    }
+  }
   const room = roomId === 'public' || /^public-\d+$/.test(roomId) ? publicRoom() : getRoom(roomId);
   if (room.players.size + room.pending >= MAX_PER_ROOM) {
     send(ws, { t: 'full' });
@@ -191,6 +329,9 @@ wss.on('connection', (ws, req) => {
     pending: true,
     msgCount: 0,
     lastChat: 0,
+    lastChallenge: 0,
+    room,
+    ticket: url.searchParams.get('ticket'),
   };
   room.pending++;
   ws.isAlive = true;
@@ -225,6 +366,12 @@ wss.on('connection', (ws, req) => {
           if (p.pending) room.pending--;
           p.pending = false;
           room.players.set(p.id, p);
+          players.set(p.id, p);
+          const slot = room.race?.slots.find((s) => s.ticket === p.ticket && !s.pid);
+          if (slot) {
+            slot.pid = p.id;
+            clearTimeout(slot.gone);
+          }
           send(ws, {
             t: 'welcome',
             id: p.id,
@@ -236,7 +383,9 @@ wss.on('connection', (ws, req) => {
             online: onlineCount(),
             public: !!room.public,
             chat: isPublic(room) ? publicChat : room.chat,
+            race: room.race ? { state: room.race.state, map: room.race.map, vs: room.race.slots.find((s) => s.ticket !== p.ticket)?.name } : null,
           });
+          if (room.race) raceJoined(room);
           broadcast(room, { t: 'join', player: publicPlayer(p) }, p.id);
         } else {
           broadcast(room, { t: 'update', player: publicPlayer(p) }, p.id);
@@ -268,6 +417,42 @@ wss.on('connection', (ws, req) => {
           room.boards.set(room.seed, list);
         }
         broadcast(room, { t: 'board', board: board(room), finish: { name: p.name, time: m.time } });
+        if (room.race) raceFinish(room, p, m.time);
+        break;
+      }
+      case 'who':
+        if (p.joined) send(ws, { t: 'who', list: who() });
+        break;
+      case 'challenge': {
+        const now = Date.now();
+        if (!p.joined || now - p.lastChallenge < 2000) return;
+        p.lastChallenge = now;
+        const to = players.get(m.to | 0);
+        if (!isMap(m.map)) return;
+        if (!to || to === p) return send(ws, { t: 'challengeEnd', why: 'gone', mine: true });
+        if (racing(to) || racing(p)) {
+          return send(ws, { t: 'challengeEnd', why: 'busy', name: to.name, mine: true });
+        }
+        // one open challenge each way at a time
+        for (const c of [...challenges.values()]) if (c.from === p.id || (c.from === to.id && c.to === p.id)) endChallenge(c, 'replaced');
+        const c = { id: nextChallenge++, from: p.id, to: to.id, fromName: p.name, toName: to.name, map: m.map };
+        c.timer = setTimeout(() => endChallenge(c, 'expired'), 30000);
+        challenges.set(c.id, c);
+        const st = statOf(p.name);
+        send(to.ws, { t: 'challenged', id: c.id, from: publicPlayer(p), map: c.map, w: st.w, l: st.l, ms: 30000 });
+        send(ws, { t: 'challengeSent', id: c.id, name: to.name, map: c.map, ms: 30000 });
+        break;
+      }
+      case 'answer': {
+        const c = challenges.get(m.id | 0);
+        if (!c || c.to !== p.id) return;
+        if (!m.accept) return endChallenge(c, 'declined');
+        const from = players.get(c.from);
+        if (!from || racing(from) || racing(p)) return endChallenge(c, 'busy');
+        clearTimeout(c.timer);
+        challenges.delete(c.id);
+        const votes = [c.map, isMap(m.map) ? m.map : c.map];
+        startRace(from, p, votes[Math.random() < 0.5 ? 0 : 1], votes);
         break;
       }
       case 'chat': {
@@ -289,7 +474,7 @@ wss.on('connection', (ws, req) => {
         break;
       }
       case 'reroll':
-        if (p.joined) startVote(room, p, Number.isInteger(m.seed) && m.seed >= 0 && m.seed <= 0xffffffff ? m.seed : undefined);
+        if (p.joined && !room.race) startVote(room, p, Number.isInteger(m.seed) && m.seed >= 0 && m.seed <= 0xffffffff ? m.seed : undefined);
         break;
     }
   });
@@ -297,6 +482,9 @@ wss.on('connection', (ws, req) => {
   ws.on('close', () => {
     if (p.pending) room.pending--;
     p.pending = false;
+    players.delete(p.id);
+    dropChallengesOf(p.id);
+    if (room.race) raceLeft(room, p);
     if (room.players.delete(p.id)) broadcast(room, { t: 'leave', id: p.id });
     room.votes.delete(p.id);
     if (room.players.size === 0 && room.id !== 'public') {

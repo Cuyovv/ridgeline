@@ -9,7 +9,7 @@ import { BIKES, bikeById } from './bikes.js';
 import { BikePhysics } from './physics.js';
 import { ChaseCam, CAM_MODES } from './camera.js';
 import { buildSky, followSun, setLook, HAZE } from './sky.js';
-import { MAPS, mapOf, seedFor } from './maps.js';
+import { MAPS, mapOf, mapById, seedFor } from './maps.js';
 import { Dust, ContactShadow } from './fx.js';
 import { EngineAudio } from './audio.js';
 import { Input } from './input.js';
@@ -17,13 +17,16 @@ import { Net } from './net.js';
 import { encodeState } from './wire.js';
 import { BUILD } from './build.js';
 import { Tags } from './tags.js';
+import { RaceUI } from './raceui.js';
 import { Score } from './score.js';
 import { UI, fmtTime } from './ui.js';
 
 // ------------------------------------------------------------------ setup
 const ui = new UI();
 const params = new URLSearchParams(location.search);
-const ROOM = (params.get('room') || 'public').toLowerCase().replace(/[^a-z0-9_-]/g, '').slice(0, 24) || 'public';
+const ROOM_ASKED = (params.get('room') || 'public').toLowerCase().replace(/[^a-z0-9_-]/g, '').slice(0, 24) || 'public';
+// race rooms are joined by ticket from a challenge, never from a link
+const ROOM = ROOM_ASKED.startsWith('race-') ? 'public' : ROOM_ASKED;
 
 const store = {
   get: (k, d) => {
@@ -221,6 +224,63 @@ const net = new Net(ROOM, {
     ui.setOnline(m.online);
     checkBuild(m.build);
     if (m.seed !== seed) setSeed(m.seed);
+    if (race && m.race) raceWelcome(m.race);
+  },
+  who(m) {
+    raceUI.setBoard(m.list, net.id, (rider, map) => net.send({ t: 'challenge', to: rider.id, map }));
+  },
+  challenged(m) {
+    audio.blip();
+    raceUI.showChallenge(m, (accept, map) => net.send({ t: 'answer', id: m.id, accept, map }));
+  },
+  challengeSent(m) {
+    raceUI.toast(`Challenge sent to <b>${esc(m.name)}</b> · ${esc(mapById(m.map).name)} · waiting for an answer`, 6000);
+  },
+  challengeEnd(m) {
+    if (!m.mine) {
+      raceUI.hideChallenge(m.id);
+      if (m.why === 'gone') raceUI.toast(`<b>${esc(m.name)}</b> withdrew the challenge`);
+      return;
+    }
+    const why = { declined: 'declined', expired: "didn't answer", busy: 'is in a race right now', gone: 'left' }[m.why];
+    if (why) raceUI.toast(`<b>${esc(m.name || 'They')}</b> ${why}`);
+  },
+  race(m) {
+    enterRace(m);
+  },
+  raceCountdown(m) {
+    if (!race) return;
+    race.state = 'countdown';
+    raceHold();
+    raceUI.hideToast();
+    raceUI.countdown(m.ms);
+  },
+  raceGo() {
+    if (!race) return;
+    race.state = 'running';
+    raceLock = false;
+    raceUI.go();
+    audio.blip();
+  },
+  raceResult(m) {
+    if (!race) return;
+    race.state = 'done';
+    race.result = m;
+    race.won = m.wt === race.ticket;
+    raceLock = false;
+    raceUI.hideCount();
+    if (run.finished || mode !== 'ride' || m.forfeit) showRaceResult();
+    else raceUI.toast(`<b>${esc(m.winner)}</b> won · ${fmtTime(m.time, 3)} · finish your run`, 5000);
+  },
+  raceTime(m) {
+    if (!race?.result) return;
+    race.oppTime = m.time;
+    if (!raceUI.panel.hidden) showRaceResult();
+  },
+  raceEnd(m) {
+    const why = { noshow: 'Your opponent never showed up', timeout: 'Nobody finished in time', void: 'Race called off', gone: 'That race is over' }[m.why] || 'Race over';
+    raceUI.toast(why, 4500);
+    leaveRace();
   },
   online(m) {
     ui.setOnline(m.n);
@@ -353,7 +413,8 @@ function esc(s) {
 
 function netLabel() {
   const n = remotes.size + 1;
-  if (net.online) ui.setNet(true, `${ROOM === 'public' ? 'Public room' : `Room ${ROOM}`} · ${n} rider${n > 1 ? 's' : ''}`);
+  if (race) ui.setNet(net.online, `Race vs ${race.vs} · ${mapById(race.map).name}`);
+  else if (net.online) ui.setNet(true, `${ROOM === 'public' ? 'Public room' : `Room ${ROOM}`} · ${n} rider${n > 1 ? 's' : ''}`);
   else ui.setNet(false, 'Offline · riding solo');
   ui.el.btnInvite.textContent = ROOM === 'public' ? 'Private room' : 'Copy invite';
   ui.el.mastRoom.textContent = ROOM === 'public' ? 'Open practice' : `Room ${ROOM}`;
@@ -591,6 +652,16 @@ function finishRun() {
   const bestTime = prev?.time;
   if (!prev || time < prev.time) store.set(`best:${seed}`, { time, splits: run.splits });
   net.send({ t: 'finish', time, seed, rep: score.total });
+  if (race) {
+    race.myTime = time;
+    if (race.result) showRaceResult();
+    else {
+      raceUI.showPanel({ kicker: `Race · ${mapById(race.map).name}`, title: 'Finished', sub: `You <b>${fmtTime(time, 3)}</b> · checking the result…` });
+      mode = 'finished';
+      input.enabled = false;
+    }
+    return;
+  }
   const sorted = [...board.filter((e) => e.name !== me.name || e.time < time), { name: me.name, time }].sort((a, b) => a.time - b.time);
   const pos = sorted.findIndex((e) => e.name === me.name && e.time === Math.min(time, bestTime ?? Infinity)) + 1;
   ui.showFinish({ time, prevBest: bestTime ?? null, splits: run.splits, bestSplits: prev?.splits, rep: score.total, pos, bails: run.bails });
@@ -736,6 +807,7 @@ function resume() {
 }
 
 function toMenu() {
+  if (race) return leaveRace();
   mode = 'menu';
   ui.show('menu');
   restartRun();
@@ -796,6 +868,15 @@ addEventListener('keydown', (e) => {
     return;
   }
   if (e.target instanceof HTMLInputElement) return;
+  if (e.code === 'Tab') {
+    e.preventDefault();
+    toggleBoard();
+    return;
+  }
+  if (raceUI.isOpen && e.code === 'Escape') {
+    toggleBoard();
+    return;
+  }
   if (e.code === 'KeyF') {
     fps.el.hidden = !fps.el.hidden;
     store.set('fps', !fps.el.hidden);
@@ -853,7 +934,8 @@ function frame() {
     let steps = 0;
     while (acc >= STEP && steps++ < 12) {
       acc -= STEP;
-      const controls = mode === 'ride' && !run.finished ? inp : { throttle: false, brake: run.finished, steer: 0, pitch: 0, whip: 0, hop: false };
+      if (raceLock) continue; // held at the start gate: frozen until GO
+      const controls = mode === 'ride' && !run.finished && !raceLock ? inp : { throttle: false, brake: run.finished || raceLock, steer: 0, pitch: 0, whip: 0, hop: false };
       phys.step(STEP, controls);
     }
     acc = Math.min(acc, STEP);
@@ -924,6 +1006,101 @@ function frame() {
   renderer.render(scene, camera);
 }
 
+// ------------------------------------------------------------------ races
+// Tab: everyone online. Click a rider, pick a map: a challenge. Accepting
+// moves both riders to a private race room (see server/index.js).
+const raceUI = new RaceUI(MAPS);
+let race = null; // { room, ticket, vs, map, state, result, won, oppTime, myTime }
+let raceLock = false; // held at the start until GO
+let whoTimer = null;
+
+function toggleBoard() {
+  if (raceUI.isOpen) {
+    raceUI.close();
+    clearInterval(whoTimer);
+    return;
+  }
+  raceUI.open();
+  if (!net.online) return raceUI.setBoard([], null, null);
+  net.send({ t: 'who' });
+  clearInterval(whoTimer);
+  whoTimer = setInterval(() => (raceUI.isOpen && net.online ? net.send({ t: 'who' }) : clearInterval(whoTimer)), 2000);
+}
+
+function enterRace(m) {
+  race = { room: m.room, ticket: m.ticket, vs: m.vs, map: m.map, state: 'joining' };
+  raceUI.close();
+  raceUI.hidePanel();
+  raceUI.hideChallenge();
+  const coin = m.votes[0] !== m.votes[1] ? ` · coin flip: ${esc(mapById(m.votes[0]).name)} or ${esc(mapById(m.votes[1]).name)}` : '';
+  raceUI.toast(`Race vs <b>${esc(m.vs)}</b> on ${esc(mapById(m.map).name)}${coin}`, 5000);
+  net.switchRoom(m.room, `ticket=${m.ticket}`);
+}
+
+// joined the race room (also after a reconnect)
+function raceWelcome(r) {
+  race.state = r.state;
+  if (mode !== 'ride') startRiding();
+  if (r.state === 'waiting' || r.state === 'countdown') {
+    raceHold();
+    if (r.state === 'waiting') raceUI.toast(`Waiting for <b>${esc(race.vs)}</b> to reach the start`, 25000);
+  }
+  netLabel();
+}
+
+// everyone back to the start gate, brakes on
+function raceHold() {
+  raceUI.hidePanel();
+  if (mode !== 'ride') {
+    mode = 'ride';
+    ui.show('hud');
+  }
+  input.enabled = true;
+  restartRun();
+  raceLock = true;
+}
+
+function showRaceResult() {
+  const R = race.result;
+  const map = mapById(race.map).name;
+  const mine = race.won ? R.time : race.myTime;
+  const theirs = race.won ? race.oppTime : R.time;
+  const t = (x) => (x == null ? 'still riding' : fmtTime(x, 3));
+  const sub = R.forfeit
+    ? race.won
+      ? `<b>${esc(race.vs)}</b> left the race.`
+      : 'You left the race.'
+    : `You <b>${t(mine)}</b> · ${esc(race.vs)} <b>${t(theirs)}</b>`;
+  raceUI.showPanel({
+    kicker: `Race · ${map}`,
+    title: race.won ? 'You win' : `${race.vs} wins`,
+    sub,
+    tone: race.won ? 'win' : 'lose',
+    buttons: [
+      { label: 'Rematch', primary: true, onClick: rematch },
+      { label: 'Back to the hill', onClick: leaveRace },
+    ],
+  });
+  mode = 'finished';
+  input.enabled = false;
+}
+
+function rematch() {
+  const opp = [...remotes.keys()][0];
+  if (opp == null) return raceUI.toast(`<b>${esc(race.vs)}</b> has left`);
+  net.send({ t: 'challenge', to: opp, map: race.map });
+}
+
+function leaveRace() {
+  if (!race) return;
+  race = null;
+  raceLock = false;
+  raceUI.hidePanel();
+  raceUI.hideCount();
+  net.switchRoom(ROOM);
+  toMenu();
+}
+
 // ------------------------------------------------------------------ name tags
 const tags = new Tags(document.body);
 const tagList = [];
@@ -980,7 +1157,7 @@ async function boot() {
   ui.show('menu');
   ui.el.btnRide.disabled = false;
   if (params.has('debug')) {
-    window.__rl = { renderer, scene, wind, gfx, applyTier, res, phys: () => phys, track: () => track, view: () => view, camera, cam: () => cam, run, score, remotes, setMode: (m) => (mode = m) };
+    window.__rl = { renderer, scene, wind, gfx, applyTier, res, phys: () => phys, track: () => track, view: () => view, camera, cam: () => cam, run, score, remotes, setMode: (m) => (mode = m), mode: () => mode, race: () => race };
   }
   frame();
 }

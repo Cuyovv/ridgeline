@@ -26,7 +26,8 @@ other in real time, and races for the room's fastest time.
 - **Runs on modest hardware**: trees, rocks and logs ship with Blender-decimated LODs (`_LOD1`–`_LOD3`) picked per 32 m cell by distance, the terrain drops rows in the distance, only nearby props cast shadows, and the render resolution adapts to hold the frame rate. Graphics tiers (Auto picks one from the GPU and steps down if frames stay slow) go from High to Very low, which swaps shadow maps for soft contact shadows. Physics runs at a fixed 120 Hz with a sprung chassis on top, interpolated for display; remote riders are interpolated on the sender's clock
 - **Arcade physics** on an analytic height field: berms, tabletops, doubles, drops, rollers, wooden kickers, drifting, bunny hops
 - **Tricks**: backflips, frontflips, 360s, whips, superman, wheelies. They chain into a Rep multiplier that you lose if you bail. The rider's head and body collide with the ground, so a flip that comes round short ends in a crash, not inside the hill
-- **Multiplayer**: Node + WebSocket rooms on the same port as the site. The public hill fills rooms of 16 and opens another when they're full; all of them share one chat (in the menu, or Enter while riding), and the menu shows how many riders are online. Private rooms chat among themselves. After a deploy, pages still open on the old build get a refresh prompt. Rider updates go out 20 times a second as packed 39-byte binary records (`client/src/wire.js`), about a third of the bandwidth of JSON: roughly 11 KB/s per player in a full room of 16. Private rooms by link, majority vote for a new track, per-track leaderboard, chat
+- **Multiplayer**: Node + WebSocket rooms on the same port as the site. The public hill fills rooms of 16 and opens another when they're full; all of them share one chat (in the menu, or Enter while riding), and the menu shows how many riders are online. Private rooms chat among themselves. After a deploy, pages still open on the old build get a refresh prompt. Rider updates go out 20 times a second as packed 39-byte binary records (`client/src/wire.js`), about a third of the bandwidth of JSON: roughly 11 KB/s per player in a full room of 16. Private rooms by link, majority vote for a new track, per-track leaderboard, chat. Riders carry nametags, faded by distance and hidden behind hills
+- **Challenges and races**: press Tab for the riders board (everyone online, where they're riding, race wins and losses). Click a rider, pick the map you'd like and they get a challenge with 30 s to answer; they vote for a map too and a coin flip settles it if you disagree. Both riders move to a private race room, are held at the start for a 3-2-1 countdown, and the first across the finish wins. Leaving mid-race forfeits after an 8 s grace. Rematch or head back to the hill from the result screen. Win/loss records live in server memory, so they reset when the server restarts
 
 ## Controls
 
@@ -43,6 +44,7 @@ other in real time, and races for the room's fastest time.
 | F | Frame-rate readout | |
 | G | Graphics quality (Auto, High, Medium, Low, Very low) | |
 | Enter | Chat (or click the chat bar; Enter sends, Esc goes back to riding) | |
+| Tab | Riders board: click a rider to challenge them to a race | |
 | Esc | Pause | |
 
 Gamepads work too: left stick, RT/LT, A, B (wheelie), LB/RB, Y to reset.
