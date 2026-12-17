@@ -1,4 +1,5 @@
 // WebSocket client with automatic reconnect. Falls back to offline play.
+import { decodeSnap } from './wire.js';
 export class Net {
   constructor(room, handlers) {
     this.room = room;
@@ -13,11 +14,18 @@ export class Net {
   connect() {
     const proto = location.protocol === 'https:' ? 'wss' : 'ws';
     const ws = (this.ws = new WebSocket(`${proto}://${location.host}/ws?room=${encodeURIComponent(this.room)}`));
+    ws.binaryType = 'arraybuffer';
     ws.onopen = () => {
       this.retry = 0;
       if (this.hello) this.send(this.hello);
     };
     ws.onmessage = (e) => {
+      if (e.data instanceof ArrayBuffer) {
+        // rider states, packed (see wire.js)
+        const s = decodeSnap(e.data);
+        if (s) this.h.snap?.({ s });
+        return;
+      }
       let m;
       try {
         m = JSON.parse(e.data);
@@ -47,5 +55,10 @@ export class Net {
 
   send(m) {
     if (this.ws?.readyState === 1) this.ws.send(JSON.stringify(m));
+  }
+
+  // raw bytes (packed rider state)
+  sendBin(u8) {
+    if (this.ws?.readyState === 1) this.ws.send(u8);
   }
 }

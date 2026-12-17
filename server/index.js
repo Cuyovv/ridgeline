@@ -5,6 +5,7 @@ import { readFile, stat } from 'node:fs/promises';
 import { extname, join, normalize, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { WebSocketServer } from 'ws';
+import { SNAP, encodeState, validRecord } from '../client/src/wire.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const DIST = join(__dirname, '..', 'dist');
@@ -149,7 +150,7 @@ wss.on('connection', (ws, req) => {
     color: 0,
     number: 0,
     bike: 'ridge',
-    state: null,
+    rec: null,
     joined: false,
     msgCount: 0,
     lastChat: 0,
@@ -157,8 +158,18 @@ wss.on('connection', (ws, req) => {
   ws.isAlive = true;
   ws.on('pong', () => (ws.isAlive = true));
 
-  ws.on('message', (raw) => {
+  ws.on('message', (raw, isBinary) => {
     if (++p.msgCount > 80) return; // per-second flood guard (reset in tick)
+    if (isBinary) {
+      // rider state, already packed (see client/src/wire.js): keep a copy
+      // with our id stamped in, to bundle into the next snapshot
+      if (!p.joined || !validRecord(raw)) return;
+      const rec = Buffer.from(raw);
+      rec.writeUInt16LE(p.id & 0xffff, 0);
+      p.rec = rec;
+      p.dirty = true;
+      return;
+    }
     let m;
     try {
       m = JSON.parse(raw);
@@ -189,17 +200,15 @@ wss.on('connection', (ws, req) => {
         break;
       }
       case 's': {
-        // rider state: position, quaternion, and small animation params
+        // older clients still send JSON state: pack it the same way
         if (!p.joined || !Array.isArray(m.p) || !Array.isArray(m.q) || m.p.length !== 3 || m.q.length !== 4) return;
         if (![...m.p, ...m.q].every(isNum)) return;
-        p.state = {
-          p: m.p.map((v) => Math.round(v * 100) / 100),
-          q: m.q.map((v) => Math.round(v * 1000) / 1000),
-          a: Array.isArray(m.a) ? m.a.slice(0, 12).map((v) => (isNum(v) ? Math.round(v * 100) / 100 : 0)) : [],
-          r: Array.isArray(m.r) && m.r.length === 7 && m.r.every(isNum) ? m.r.map((v) => Math.round(v * 100) / 100) : null,
-          z: isNum(m.z) ? m.z : 0,
-          ts: isNum(m.ts) ? Math.round(m.ts) : 0, // sender's clock, for smooth playback
-        };
+        const a = Array.isArray(m.a) ? m.a.slice(0, 12).map((v) => (isNum(v) ? v : 0)) : [];
+        const r = Array.isArray(m.r) && m.r.length === 7 && m.r.every(isNum) ? m.r : null;
+        const rec = Buffer.from(encodeState(m.p, m.q, a, r, isNum(m.ts) ? m.ts : 0));
+        if (!validRecord(rec)) return;
+        rec.writeUInt16LE(p.id & 0xffff, 0);
+        p.rec = rec;
         p.dirty = true;
         break;
       }
@@ -254,15 +263,30 @@ let tickCount = 0;
 setInterval(() => {
   tickCount++;
   for (const room of rooms.values()) {
-    const snap = [];
+    const recs = [];
     for (const p of room.players.values()) {
       p.msgCount = tickCount % TICK_HZ === 0 ? 0 : p.msgCount;
-      if (p.state && p.dirty) {
-        snap.push([p.id, p.state.p, p.state.q, p.state.a, p.state.r, p.state.z, p.state.ts]);
+      if (p.rec && p.dirty) {
+        recs.push(p.rec);
         p.dirty = false;
       }
     }
-    if (snap.length) broadcast(room, { t: 'snap', s: snap });
+    if (!recs.length) continue;
+    // one binary packet per room; each rider gets everyone else's records
+    for (const to of room.players.values()) {
+      if (to.ws.readyState !== 1) continue;
+      const list = recs.filter((r) => r !== to.rec);
+      if (!list.length) continue;
+      const out = Buffer.allocUnsafe(2 + list.reduce((n, r) => n + r.length, 0));
+      out[0] = SNAP;
+      out[1] = list.length;
+      let o = 2;
+      for (const r of list) {
+        r.copy(out, o);
+        o += r.length;
+      }
+      to.ws.send(out, { binary: true });
+    }
   }
 }, 1000 / TICK_HZ);
 

@@ -26,7 +26,7 @@ other in real time, and races for the room's fastest time.
 - **Runs on modest hardware**: trees, rocks and logs ship with Blender-decimated LODs (`_LOD1`–`_LOD3`) picked per 32 m cell by distance, the terrain drops rows in the distance, only nearby props cast shadows, and the render resolution adapts to hold the frame rate. Graphics tiers (Auto picks one from the GPU and steps down if frames stay slow) go from High to Very low, which swaps shadow maps for soft contact shadows. Physics runs at a fixed 120 Hz with a sprung chassis on top, interpolated for display; remote riders are interpolated on the sender's clock
 - **Arcade physics** on an analytic height field: berms, tabletops, doubles, drops, rollers, wooden kickers, drifting, bunny hops
 - **Tricks**: backflips, frontflips, 360s, whips, superman, wheelies. They chain into a Rep multiplier that you lose if you bail. The rider's head and body collide with the ground, so a flip that comes round short ends in a crash, not inside the hill
-- **Multiplayer**: Node + WebSocket rooms on the same port as the site. Private rooms by link, majority vote for a new track, per-track leaderboard, chat
+- **Multiplayer**: Node + WebSocket rooms on the same port as the site. Rider updates go out 20 times a second as packed 39-byte binary records (`client/src/wire.js`), about a third of the bandwidth of JSON: roughly 11 KB/s per player in a full room of 16. Private rooms by link, majority vote for a new track, per-track leaderboard, chat
 
 ## Controls
 

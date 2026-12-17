@@ -14,6 +14,7 @@ import { Dust, ContactShadow } from './fx.js';
 import { EngineAudio } from './audio.js';
 import { Input } from './input.js';
 import { Net } from './net.js';
+import { encodeState } from './wire.js';
 import { Score } from './score.js';
 import { UI, fmtTime } from './ui.js';
 
@@ -582,15 +583,15 @@ function sendState(dt) {
   const root = view.root;
   const a = phys.anim();
   const tr = view.tumbleRider();
-  net.send({
-    t: 's',
-    p: root.position.toArray().map((x) => +x.toFixed(2)),
-    q: root.quaternion.toArray().map((x) => +x.toFixed(3)),
-    a: [a.steer, a.compF, a.compR, a.throttle, a.brake, a.preload, a.superman, a.airborne ? 1 : 0, a.pitchRate, a.speed, a.whip, a.wheelie].map((x) => +x.toFixed(2)),
-    r: tr ? [...tr.position.toArray(), ...tr.quaternion.toArray()].map((x) => +x.toFixed(2)) : null,
-    z: +phys.pos.z.toFixed(1),
-    ts: Math.round(performance.now()),
-  });
+  net.sendBin(
+    encodeState(
+      root.position.toArray(),
+      root.quaternion.toArray(),
+      [a.steer, a.compF, a.compR, a.throttle, a.brake, a.preload, a.superman, a.airborne ? 1 : 0, a.pitchRate, a.speed, a.whip, a.wheelie],
+      tr ? [...tr.position.toArray(), ...tr.quaternion.toArray()] : null,
+      performance.now(),
+    ),
+  );
 }
 
 // a new line on a map: solo it loads straight away, in a room it's a vote
