@@ -203,7 +203,7 @@ export class UI {
   constructor() {
     this.el = {};
     for (const id of ['loading', 'loadBar', 'loadMsg', 'menu', 'hud', 'pause', 'finish', 'trackName', 'trackNo', 'stLen', 'stDrop', 'stFeat', 'stGates',
-      'topo', 'inName', 'inNum', 'kits', 'kitName', 'bikes', 'bikeKind', 'bikeBlurb', 'bikeBars', 'btnRide', 'netDot', 'roomLabel', 'btnReroll', 'btnInvite', 'boardList', 'riderList', 'onlineCount',
+      'topo', 'maps', 'inName', 'inNum', 'kits', 'kitName', 'bikes', 'bikeKind', 'bikeBlurb', 'bikeBars', 'btnRide', 'netDot', 'roomLabel', 'btnReroll', 'btnInvite', 'boardList', 'riderList', 'onlineCount',
       'hTime', 'hSplit', 'hCp', 'hProfile', 'hRep', 'hSpeed', 'hTicks', 'hChain', 'hChainPts', 'hMult', 'hTricks', 'hChainBar', 'hFeed', 'hChat', 'chatIn',
       'bail', 'bailReason', 'banner', 'pauseTrack', 'camName', 'soundName', 'gfxName', 'fTrack', 'fTime', 'fNote', 'fSplits', 'fRep', 'fPos', 'fBails', 'btnAgain', 'btnFinMenu', 'mastRoom']) {
       this.el[id] = $(id);
@@ -282,14 +282,29 @@ export class UI {
     this.el.kitName.textContent = KITS[kit].name;
   }
 
+  setupMaps(list, onPick) {
+    const box = this.el.maps;
+    box.innerHTML = '';
+    for (const m of list) {
+      const b = document.createElement('button');
+      b.dataset.id = m.id;
+      b.textContent = m.name;
+      b.title = m.blurb;
+      b.onclick = () => onPick(m.id);
+      box.appendChild(b);
+    }
+  }
+
   setTrack(track) {
+    for (const b of this.el.maps.children) b.setAttribute('aria-current', String(b.dataset.id === track.map.id));
+    this.el.maps.dataset.map = track.map.id;
     this.el.trackName.textContent = track.name;
     this.el.trackNo.textContent = track.number;
     this.el.stLen.innerHTML = `${(track.length / 1000).toFixed(2)}<small>km</small>`;
     this.el.stDrop.innerHTML = `${Math.round(track.drop)}<small>m</small>`;
     this.el.stFeat.textContent = String(track.features.length);
     this.el.stGates.innerHTML = `${track.checkpoints.length}<small>+ fin</small>`;
-    this.el.pauseTrack.textContent = track.name;
+    this.el.pauseTrack.textContent = `${track.map.name} · ${track.name}`;
     this.el.fTrack.textContent = track.name;
     drawTopo(this.el.topo, track);
     this.buildProfile(track);

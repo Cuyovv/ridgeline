@@ -59,7 +59,25 @@ export function buildSky(scene) {
   const hemi = new THREE.HemisphereLight('#B8CCE0', '#5E5540', 1.15);
   scene.add(hemi);
   scene.fog = new THREE.Fog(HAZE.clone(), 120, 900);
-  return { sky, sun, hemi };
+  return { sky, sun, hemi, uniforms: mat.uniforms };
+}
+
+// light, sky and fog for a map (see maps.js)
+export function setLook(parts, look, scene) {
+  const u = parts.uniforms;
+  u.zenith.value.set(look.zenith);
+  u.mid.value.set(look.mid);
+  u.horizon.value.set(look.haze);
+  u.ground.value.set(look.skyGround);
+  SUN_DIR.set(...look.sunDir).normalize();
+  parts.sun.color.set(look.sun);
+  parts.sun.intensity = look.sunI;
+  parts.hemi.color.set(look.hemiSky);
+  parts.hemi.groundColor.set(look.hemiGround);
+  parts.hemi.intensity = look.hemiI;
+  scene.background.set(look.haze);
+  scene.fog.color.set(look.haze);
+  scene.fog.near = look.fogNear;
 }
 
 export function followSun(sun, target) {

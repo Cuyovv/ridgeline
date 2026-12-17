@@ -2,13 +2,12 @@
 // World axes: +Z is downhill along the course, +Y up. The trail centreline is
 // x = trailX(z); every height query is analytic so physics and rendering agree.
 import { Simplex, mulberry32, clamp, smoothstep } from './noise.js';
+import { mapOf } from './maps.js';
 
 const TAU = Math.PI * 2;
 
 export const KICKER = { L: 4.5, W: 2.6, H: 1.4 }; // must match blender/env.py
 
-const ADJ = ['Ochre', 'Larch', 'Granite', 'Cinder', 'Juniper', 'Hollow', 'Lantern', 'Rook', 'Bramble', 'Saddle', 'Cobalt', 'Ember', 'Tamarack', 'Slate', 'Moraine', 'Fescue'];
-const NOUN = ['Gully', 'Chute', 'Spur', 'Ridge', 'Draw', 'Couloir', 'Traverse', 'Bench', 'Run', 'Scree', 'Fall Line', 'Saddle', 'Notch', 'Shoulder'];
 
 export class Track {
   constructor(seed) {
@@ -16,15 +15,20 @@ export class Track {
     const rnd = (this.rnd = mulberry32(this.seed ^ 0x5bd1e995));
     this.n = new Simplex(this.seed);
     this.n2 = new Simplex(this.seed ^ 0x9e3779b9);
-    this.name = `${ADJ[Math.floor(rnd() * ADJ.length)]} ${NOUN[Math.floor(rnd() * NOUN.length)]}`;
+    const map = (this.map = mapOf(this.seed));
+    const T = map.track;
+    this.name = Track.nameFor(this.seed);
+    rnd();
+    rnd();
     this.number = String(this.seed % 10000).padStart(4, '0');
-    this.length = Math.round(1650 + rnd() * 450);
-    this.grade = 0.15 + rnd() * 0.05;
+    this.length = Math.round(T.length[0] + rnd() * (T.length[1] - T.length[0]));
+    this.grade = T.grade[0] + rnd() * (T.grade[1] - T.grade[0]);
 
+    const tw = T.twist;
     this.cx = [
-      { a: 38 + rnd() * 22, f: TAU / (560 + rnd() * 260), p: rnd() * TAU },
-      { a: 11 + rnd() * 9, f: TAU / (200 + rnd() * 90), p: rnd() * TAU },
-      { a: 2.5 + rnd() * 3, f: TAU / (85 + rnd() * 40), p: rnd() * TAU },
+      { a: (38 + rnd() * 22) * Math.min(tw, 1.1), f: TAU / (560 + rnd() * 260), p: rnd() * TAU },
+      { a: (11 + rnd() * 9) * tw, f: TAU / (200 + rnd() * 90), p: rnd() * TAU },
+      { a: (2.5 + rnd() * 3) * tw, f: TAU / (85 + rnd() * 40), p: rnd() * TAU },
     ];
     this.cy = [
       { a: 9 + rnd() * 6, f: TAU / (480 + rnd() * 240), p: rnd() * TAU },
@@ -42,6 +46,13 @@ export class Track {
 
     this._buildFeatures();
     this._buildProps();
+  }
+
+  // name and map without building the whole course (menus, votes)
+  static nameFor(seed) {
+    const rnd = mulberry32((seed >>> 0) ^ 0x5bd1e995);
+    const { adj, noun } = mapOf(seed).names;
+    return `${adj[Math.floor(rnd() * adj.length)]} ${noun[Math.floor(rnd() * noun.length)]}`;
   }
 
   // ------------------------------------------------------------ centreline
@@ -69,7 +80,12 @@ export class Track {
   }
 
   halfWidth(z) {
-    return 3.1 + 0.8 * this.n.noise(z * 0.012, 3.7);
+    return this.map.track.width + 0.8 * this.n.noise(z * 0.012, 3.7);
+  }
+
+  bendRadius(z) {
+    const dx = this.trailDX(z);
+    return Math.pow(1 + dx * dx, 1.5) / Math.max(1e-6, Math.abs(this.trailDDX(z)));
   }
 
   bank(z) {
@@ -84,9 +100,8 @@ export class Track {
     const f = [];
     const nearGate = (a, b) => this.gates.some((g) => g.z > a - 25 && g.z < b + 25);
     let z = 95;
-    const types = [
-      ['table', 3], ['double', 2.2], ['rollers', 2], ['drop', 1.4], ['kicker', 2.4],
-    ];
+    const types = Object.entries(this.map.track.feats);
+    const [gap0, gap1] = this.map.track.gap;
     const tot = types.reduce((s, t) => s + t[1], 0);
     const LEN = { table: 30, double: 34, rollers: 36, drop: 36, kicker: 20 };
     while (z < this.length - 90) {
@@ -98,13 +113,19 @@ export class Track {
           break;
         }
       }
+      // wooden kickers want a straight run-in
+      // tightest bend radius over the run-in and landing
+      const radius = Math.min(...[-12, -6, 0, 6, 12, 18, 24].map((d) => this.bendRadius(z + d)));
+      if (type === 'kicker' && radius < 70) type = 'double';
+      // jumps on a tight bend throw you into the trees: make them rollers
+      if (type !== 'rollers' && radius < 40) type = 'rollers';
       const len = LEN[type];
       if (nearGate(z, z + len)) {
         z += 30;
         continue;
       }
       f.push({ type, z0: z, len, h: type === 'table' ? 1.8 + rnd() * 0.7 : type === 'drop' ? 2.2 + rnd() * 0.8 : 1.6 + rnd() * 0.5 });
-      z += len + 40 + rnd() * 75;
+      z += len + gap0 + rnd() * (gap1 - gap0);
     }
     this.features = f;
     // wooden kickers get a ramp object; heightfield stays flat under them
@@ -262,6 +283,13 @@ export class Track {
   _buildProps() {
     const rnd = mulberry32(this.seed ^ 0x1234567);
     const n = this.n;
+    const P = this.map.props;
+    const treeTot = P.trees.reduce((a, t) => a + t[1], 0);
+    const pickTree = (t) => {
+      t *= treeTot;
+      for (const [type, w] of P.trees) if ((t -= w) <= 0) return type;
+      return P.trees[0][0];
+    };
     const trees = [];
     const rocks = [];
     const grass = [];
@@ -282,31 +310,39 @@ export class Track {
         const zz = z + (rnd() - 0.5) * step * 0.9;
         const v = Math.abs(this.trailDist(x, zz));
         const hw = this.halfWidth(zz);
-        if (v < hw + 2.2 || startClear(x, zz) || gateClear(x, zz) || rampClear(x, zz)) continue;
+        // extra run-off on the outside of tight bends
+        const bend = this.bank(zz);
+        const outside = Math.sign(this.trailDist(x, zz)) === Math.sign(bend) ? Math.abs(bend) / 0.3 : 0;
+        if (v < hw + 2.2 + outside * 6 || startClear(x, zz) || gateClear(x, zz) || rampClear(x, zz)) continue;
         const forest = smoothstep(-0.3, 0.35, n.fbm(x * 0.0075 + 40, zz * 0.0075, 3));
-        let p = 0.06 + 0.5 * forest;
+        let p = (0.06 + 0.5 * forest) * P.forest;
         if (v < hw + 9) p *= 0.55;
         p *= 1 - 0.55 * smoothstep(150, 270, Math.abs(u));
         const roll = rnd();
-        if (roll < p) {
-          const t = rnd();
-          let type;
-          if (forest < 0.35 && t < 0.25) type = 'Birch';
-          else if (t < 0.06) type = 'PineDead';
-          else if (t < 0.45) type = 'PineA';
-          else if (t < 0.72) type = 'PineB';
-          else type = 'PineC';
-          const s = 0.75 + rnd() * 0.55;
+        const rockP = 0.035 * P.rocks;
+        if (P.tall && v > hw + 14 && rnd() < P.tallRate) {
+          // sandstone spires stand clear of the line
+          const type = P.tall[Math.floor(rnd() * P.tall.length)];
+          const s = 0.7 + rnd() * 0.7;
+          const y = this.heightAt(x, zz);
+          rocks.push({ type, x, y, z: zz, s, r: rnd() * TAU });
+          this._addCollider(x, zz, 1.5 * s, y, 12 * s);
+        } else if (roll < p) {
+          const type = pickTree(rnd());
+          const juniper = type === 'Juniper';
+          const s = juniper ? 1.1 + rnd() * 0.7 : 0.75 + rnd() * 0.55;
           const y = this.heightAt(x, zz);
           trees.push({ type, x, y, z: zz, s, r: rnd() * TAU });
-          this._addCollider(x, zz, (type === 'Birch' ? 0.16 : 0.3) * s + 0.08, y);
-        } else if (roll < p + 0.035) {
+          this._addCollider(x, zz, (type.startsWith('Birch') ? 0.16 : juniper ? 0.25 : 0.3) * s + 0.08, y);
+        } else if (roll < p + rockP) {
           const type = ['RockA', 'RockB', 'RockC'][Math.floor(rnd() * 3)];
-          const s = 0.4 + rnd() * rnd() * 2.6;
+          let s = 0.4 + rnd() * rnd() * 2.6;
+          // boulders you can hit stay a body-length clear of the line
+          if (s > 0.7 && v < hw + 3 + 0.85 * s) s = 0.4 + (s - 0.4) * 0.25;
           const y = this.heightAt(x, zz);
           rocks.push({ type, x, y, z: zz, s, r: rnd() * TAU });
           if (s > 0.7) this._addCollider(x, zz, 0.85 * s, y, 1.1 * s);
-        } else if (roll < p + 0.045 && v > hw + 6) {
+        } else if (P.logs && roll < p + rockP + 0.01 && v > hw + 6) {
           const y = this.heightAt(x, zz);
           if (rnd() < 0.5) {
             logs.push({ type: 'Log', x, y: y - 0.1, z: zz, s: 0.8 + rnd() * 0.4, r: rnd() * TAU });
@@ -322,6 +358,7 @@ export class Track {
       const tx = this.trailX(z);
       const hw = this.halfWidth(z);
       for (let k = 0; k < 7; k++) {
+        if (rnd() > P.grass + (P.bush ? P.bushRate : 0)) continue;
         const side = rnd() < 0.5 ? -1 : 1;
         const off = hw + 0.2 + Math.pow(rnd(), 1.6) * 34;
         const x = tx + side * off * Math.hypot(1, this.trailDX(z));
@@ -329,11 +366,11 @@ export class Track {
         if (startClear(x, zz) && Math.abs(x - tx) < 8) continue;
         const y = this.heightAt(x, zz);
         const item = { x, y, z: zz, s: 0.7 + rnd() * 0.8, r: rnd() * TAU };
-        if (rnd() < 0.12 && off > hw + 3) ferns.push({ type: 'Fern', ...item });
+        if (P.bush && rnd() < P.bushRate / (P.grass + P.bushRate) && off > hw + 3) ferns.push({ type: P.bush, ...item });
         else grass.push({ type: rnd() < 0.35 ? 'GrassDry' : 'Grass', ...item });
       }
       // occasional trail-side rock
-      if (rnd() < 0.05) {
+      if (rnd() < 0.05 * P.rocks) {
         const side = rnd() < 0.5 ? -1 : 1;
         const x = tx + side * (hw + 1.0 + rnd() * 3);
         rocks.push({ type: ['RockA', 'RockB', 'RockC'][Math.floor(rnd() * 3)], x, y: this.heightAt(x, z), z, s: 0.25 + rnd() * 0.35, r: rnd() * TAU });

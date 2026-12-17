@@ -2,13 +2,14 @@ import './style.css';
 import * as THREE from 'three';
 import { Track } from './track.js';
 import { buildTerrain, buildBackdrop, buildTape } from './terrain.js';
-import { loadAssets, buildProps, buildStructures, wind, setPropQuality, loadBike } from './assets.js';
+import { loadAssets, buildProps, buildStructures, wind, setPropQuality, loadBike, tintEnv } from './assets.js';
 import { TIERS, guessTier } from './quality.js';
 import { BikeView, KITS } from './bikeview.js';
 import { BIKES, bikeById } from './bikes.js';
 import { BikePhysics } from './physics.js';
 import { ChaseCam, CAM_MODES } from './camera.js';
-import { buildSky, followSun, HAZE } from './sky.js';
+import { buildSky, followSun, setLook, HAZE } from './sky.js';
+import { MAPS, mapOf, seedFor } from './maps.js';
 import { Dust, ContactShadow } from './fx.js';
 import { EngineAudio } from './audio.js';
 import { Input } from './input.js';
@@ -60,7 +61,8 @@ renderer.outputColorSpace = THREE.SRGBColorSpace;
 const scene = new THREE.Scene();
 scene.background = HAZE.clone();
 const camera = new THREE.PerspectiveCamera(62, innerWidth / innerHeight, 0.1, 5000);
-const { sun } = buildSky(scene);
+const skyParts = buildSky(scene);
+const { sun } = skyParts;
 const dust = new Dust(scene);
 dust.setViewport(innerHeight);
 const audio = new EngineAudio();
@@ -268,14 +270,15 @@ const net = new Net(ROOM, {
   },
   vote(m) {
     if (m.expired) return ui.feed('New-track vote expired');
-    ui.feed(`<b>${esc(m.by)}</b> wants a new track · ${m.votes}/${m.need}`);
+    const what = m.seed != null ? `${mapOf(m.seed).name} · ${Track.nameFor(m.seed)}` : 'a new track';
+    ui.feed(`<b>${esc(m.by)}</b> wants ${what} · ${m.votes}/${m.need}`);
     ui.el.roomLabel.textContent = `New-track vote ${m.votes}/${m.need}`;
   },
   seed(m) {
     board = m.board || [];
     ui.setBoard(board, me.name);
     setSeed(m.seed);
-    ui.banner(`New line<small>${esc(track.name)} · No. ${track.number}</small>`, 2600);
+    ui.banner(`${track.map.name}<small>${esc(track.name)} · No. ${track.number}</small>`, 2600);
   },
   full() {
     ui.setNet(false, 'Room is full (16). Try another room.');
@@ -376,9 +379,13 @@ function setSeed(s) {
     });
   }
   track = new Track(seed);
+  const look = track.map.look;
+  setLook(skyParts, look, scene);
+  tintEnv(assets.env, look.tint);
+  dust.setColors(look.dust, look.spray);
   world = [
     buildTerrain(track, scene),
-    buildBackdrop(track, scene, HAZE),
+    buildBackdrop(track, scene),
     buildTape(track, scene),
     buildProps(track, assets.env, scene),
     buildStructures(track, assets.env, scene),
@@ -581,6 +588,16 @@ function sendState(dt) {
   });
 }
 
+// a new line on a map: solo it loads straight away, in a room it's a vote
+function proposeTrack(mapId) {
+  const s = seedFor(mapId);
+  if (net.online) net.send({ t: 'reroll', seed: s });
+  else {
+    setSeed(s);
+    store.set('offlineSeed', seed);
+  }
+}
+
 // ------------------------------------------------------------------ menu wiring
 function setupMenu() {
   const { inName, inNum, btnRide, btnReroll, btnInvite } = ui.el;
@@ -610,13 +627,8 @@ function setupMenu() {
     refreshRiders();
   });
   btnRide.addEventListener('click', startRiding);
-  btnReroll.addEventListener('click', () => {
-    if (net.online) net.send({ t: 'reroll' });
-    else {
-      setSeed((Math.random() * 0xffffffff) >>> 0);
-      store.set('offlineSeed', seed);
-    }
-  });
+  btnReroll.addEventListener('click', () => proposeTrack(track.map.id));
+  ui.setupMaps(MAPS, (id) => proposeTrack(id));
   btnInvite.addEventListener('click', async () => {
     if (ROOM === 'public') {
       const id = Math.random().toString(36).slice(2, 7);

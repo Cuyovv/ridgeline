@@ -76,6 +76,14 @@ kbd {
   text-transform: uppercase; letter-spacing: -0.005em;
 }
 .trackno { text-align: right; }
+.maps { display: flex; gap: 2px; margin-bottom: 4px; }
+.maps button {
+  font-size: 10.5px; letter-spacing: 0.08em; text-transform: uppercase; color: var(--mute); padding: 3px 6px 2px;
+  border: 1px solid transparent;
+}
+.maps button:first-child { margin-left: -6px; }
+.maps button:hover { color: var(--ink); border-color: #16171a44; }
+.maps button[aria-current='true'] { background: var(--ink); color: var(--paper); }
 .trackno b { display: block; font-family: var(--mono); font-weight: 500; font-size: 22px; line-height: 1; margin-top: 4px; }
 .map { position: relative; margin: 12px 0 0; border: 1.5px solid var(--rule); background: #efe9dc; }
 #topo { display: block; width: 100%; height: auto; }

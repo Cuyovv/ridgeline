@@ -109,20 +109,25 @@ const clean = (s, n) =>
 
 const isNum = (v) => typeof v === 'number' && Number.isFinite(v);
 
-function startVote(room, p) {
+// A vote for a new track can name one (a map picked in the menu); the most
+// recent proposal is the one the room rides if the vote passes.
+function startVote(room, p, proposal) {
+  if (proposal !== undefined) room.proposal = proposal;
   room.votes.add(p.id);
   const need = Math.floor(room.players.size / 2) + 1;
-  broadcast(room, { t: 'vote', votes: room.votes.size, need, by: p.name });
+  broadcast(room, { t: 'vote', votes: room.votes.size, need, by: p.name, seed: room.proposal });
   if (room.votes.size >= need) {
     clearTimeout(room.voteTimer);
     room.votes.clear();
-    room.seed = newSeed();
+    room.seed = room.proposal ?? newSeed();
+    room.proposal = undefined;
     broadcast(room, { t: 'seed', seed: room.seed, board: board(room) });
     return;
   }
   clearTimeout(room.voteTimer);
   room.voteTimer = setTimeout(() => {
     room.votes.clear();
+    room.proposal = undefined;
     broadcast(room, { t: 'vote', votes: 0, need, expired: true });
   }, 30000);
 }
@@ -228,7 +233,7 @@ wss.on('connection', (ws, req) => {
         break;
       }
       case 'reroll':
-        if (p.joined) startVote(room, p);
+        if (p.joined) startVote(room, p, Number.isInteger(m.seed) && m.seed >= 0 && m.seed <= 0xffffffff ? m.seed : undefined);
         break;
     }
   });

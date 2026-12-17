@@ -23,18 +23,15 @@ function columns() {
 }
 
 const C = (hex) => new THREE.Color(hex);
-const PAL = {
-  grassA: C('#5F6D36'),
-  grassB: C('#7C7A44'),
-  grassDry: C('#9A8B57'),
-  forest: C('#4A4330'),
-  dirt: C('#8B6A48'),
-  dirtDark: C('#664B33'),
-  dirtLight: C('#A5845E'),
-  rock: C('#7E7A71'),
-  rockDark: C('#5E5B55'),
-  snow: C('#E9ECEE'),
-};
+// ground palette for a map (see maps.js)
+function palette(look) {
+  const P = {};
+  for (const k of ['grassA', 'grassB', 'grassDry', 'forest', 'dirt', 'dirtDark', 'dirtLight', 'rock', 'rockDark', 'snow']) P[k] = C(look[k]);
+  P.edge = look.edge ? C(look.edge) : null;
+  P.strata = look.strata ? look.strata.map(C) : null;
+  P.snowLine = look.snowLine;
+  return P;
+}
 
 export function detailTexture() {
   const size = 256;
@@ -132,6 +129,7 @@ export function buildTerrain(track, scene) {
   const col = new THREE.Color();
   const tmp = new THREE.Color();
   const nz = track.n;
+  const PAL = palette(track.map.look);
   for (let r = 0; r < nr; r++) {
     const z = z0 + r * dz;
     const hw = track.halfWidth(z);
@@ -158,12 +156,19 @@ export function buildTerrain(track, scene) {
         tmp.lerp(PAL.dirtLight, smoothstep(hw * 0.6, hw, av) * 0.5);
         col.lerp(tmp, dirt);
       }
+      // churned slush where the snow meets the dirt
+      if (PAL.edge) col.lerp(PAL.edge, Math.exp(-(((av - hw - 1.2) / 1.4) ** 2)) * 0.8);
       // rock on steep ground, snow up high on far peaks
       const steep = smoothstep(0.84, 0.66, slopeY);
-      tmp.copy(PAL.rock).lerp(PAL.rockDark, nz.noise(x * 0.05, z * 0.05) * 0.5 + 0.5);
+      if (PAL.strata) {
+        // layered sandstone: colour bands follow height, wobbling a little
+        const band = (y * 0.55 + nz.noise(x * 0.01, z * 0.01) * 3) % PAL.strata.length;
+        const bi = Math.floor((band + PAL.strata.length) % PAL.strata.length);
+        tmp.copy(PAL.strata[bi]).lerp(PAL.strata[(bi + 1) % PAL.strata.length], band - Math.floor(band));
+      } else tmp.copy(PAL.rock).lerp(PAL.rockDark, nz.noise(x * 0.05, z * 0.05) * 0.5 + 0.5);
       col.lerp(tmp, steep * (1 - dirt * 0.7));
       const height = y - track.baseY(z);
-      col.lerp(PAL.snow, smoothstep(85, 120, height) * smoothstep(0.55, 0.8, slopeY));
+      col.lerp(PAL.snow, smoothstep(PAL.snowLine[0], PAL.snowLine[1], height) * smoothstep(0.55, 0.8, slopeY));
       // subtle per-vertex jitter breaks banding
       const j = 0.94 + 0.12 * (nz.noise(x * 0.9, z * 0.9) * 0.5 + 0.5);
       COL[i] = col.r * j;
@@ -261,7 +266,8 @@ export function buildTerrain(track, scene) {
 }
 
 // Far mountain ring: fog-tinted silhouettes so the horizon is never empty.
-export function buildBackdrop(track, scene, hazeColor) {
+export function buildBackdrop(track, scene) {
+  const look = track.map.look;
   const cx = track.trailX(track.length / 2);
   const cz = track.length / 2;
   const cy = track.baseY(track.length / 2);
@@ -271,9 +277,9 @@ export function buildBackdrop(track, scene, hazeColor) {
   const R1 = 2600;
   const pos = [];
   const colr = [];
-  const haze = new THREE.Color(hazeColor);
-  const deep = new THREE.Color('#4F6278');
-  const snow = new THREE.Color('#E4E9EE');
+  const haze = new THREE.Color(look.haze);
+  const deep = new THREE.Color(look.far);
+  const snow = new THREE.Color(look.farSnow);
   const n = track.n2;
   const c = new THREE.Color();
   for (let r = 0; r < rings; r++) {
@@ -287,7 +293,7 @@ export function buildBackdrop(track, scene, hazeColor) {
       let h = -40 + Math.sin(Math.PI * t) * (180 + ridge * 520) + (t > 0.8 ? -200 * (t - 0.8) : 0);
       if (r === 0) h = -60;
       pos.push(x, cy + h, z);
-      const snowAmt = smoothstep(380, 520, h);
+      const snowAmt = smoothstep(look.farSnowLine, look.farSnowLine + 140, h);
       c.copy(deep).lerp(haze, 0.35 + 0.4 * t).lerp(snow, snowAmt * 0.85);
       colr.push(c.r, c.g, c.b);
     }

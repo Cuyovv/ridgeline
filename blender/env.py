@@ -35,6 +35,7 @@ def M():
         banner=mat("Banner", "#F2EFE7", 0.7, double=True),
         flag=mat("Flag", "#E5531A", 0.7, double=True),
         tin=mat("Tin", "#7E8288", 0.45, 0.7),
+        sand=mat("Sandstone", "#FFFFFF", 0.92, vcol=True),
     )
 
 
@@ -72,7 +73,7 @@ def trunk(name, h, r0, r1, m, segs=9, lean=0.0, bend=0.0):
     return o
 
 
-def pine_layer(cx, cy, z_base, height, radius, segs, droop, seed, base_col, tip_col):
+def pine_layer(cx, cy, z_base, height, radius, segs, droop, seed, base_col, tip_col, snow=0.0):
     """Conical needle skirt with a jagged, drooping hem."""
     bm = bmesh.new()
     top = bm.verts.new((cx, cy, z_base + height))
@@ -115,6 +116,13 @@ def pine_layer(cx, cy, z_base, height, radius, segs, droop, seed, base_col, tip_
         c = lerp(base_col, tip_col, 0.35 * t + 0.55 * rad)
         if n.z < -0.2:  # undersides darker: fake occlusion
             c = tuple(x * 0.45 for x in c)
+        elif snow:
+            # snow sits on the upper face of each skirt, thinning towards the hem
+            patch = noise.noise(Vector((co.x * 1.1, co.y * 1.1, co.z * 0.8)) + Vector((seed, 0, 0)))
+            up = max(0.0, min(1.0, (n.z - 0.12) / 0.3))
+            amt = up * (1.0 - 0.6 * rad) + patch * 0.7 - 0.27
+            amt = max(0.0, min(1.0, amt * 2.8)) * snow
+            c = lerp(c, (0.9, 0.93, 0.97), amt)
         j = 0.9 + 0.2 * R.random()
         return tuple(x * j for x in c)
 
@@ -123,7 +131,7 @@ def pine_layer(cx, cy, z_base, height, radius, segs, droop, seed, base_col, tip_
     return o
 
 
-def pine(name, height, width, layers, mm, seed, palette, trunk_r=0.22):
+def pine(name, height, width, layers, mm, seed, palette, trunk_r=0.22, snow=0.0):
     R.seed(seed)
     parts = [trunk(name + "_trunk", height * 0.92, trunk_r, trunk_r * 0.18, mm["bark"], lean=0.0)]
     base, tip = palette
@@ -134,7 +142,7 @@ def pine(name, height, width, layers, mm, seed, palette, trunk_r=0.22):
         rad = width * (1 - t) ** 0.85 * (0.92 + 0.16 * R.random()) + 0.35
         h = height * (0.30 - 0.12 * t)
         lay = pine_layer(R.uniform(-0.08, 0.08), R.uniform(-0.08, 0.08), z, h, rad, 11 if t < 0.6 else 8,
-                         0.35 + 0.5 * (1 - t), seed + i, base, tip)
+                         0.35 + 0.5 * (1 - t), seed + i, base, tip, snow=snow)
         set_mat(lay, mm["needles"])
         parts.append(lay)
     return join(parts, name)
@@ -155,7 +163,7 @@ def dead_pine(name, mm):
     return o
 
 
-def birch(name, mm, seed):
+def birch(name, mm, seed, leaves=("#4F6B2A", "#A7B25A"), clumps=7):
     R.seed(seed)
     h = 9.5
     parts = []
@@ -167,8 +175,8 @@ def birch(name, mm, seed):
 
     vcolor(tr, birch_col)
     parts.append(tr)
-    leaves_base, leaves_tip = srgb("#4F6B2A"), srgb("#A7B25A")
-    for i in range(7):
+    leaves_base, leaves_tip = srgb(leaves[0]), srgb(leaves[1])
+    for i in range(clumps):
         c = Vector((R.uniform(-1.1, 1.1) + 0.2, R.uniform(-1.1, 1.1), R.uniform(4.6, 8.4)))
         s = R.uniform(1.0, 1.7)
         b = sphere("clump", s, loc=c, scale=(1, 1, 0.8), segs=10, rings=6)
@@ -447,6 +455,113 @@ def start_hut(name, mm):
     return o
 
 
+def juniper(name, mm, seed):
+    """Desert juniper: short twisted trunk, flat blue-grey foliage pads."""
+    R.seed(seed)
+    parts = [trunk(name + "_t", 2.6, 0.2, 0.06, mm["barkdead"], lean=0.12, bend=0.25)]
+    for i in range(3):
+        a = R.random() * math.tau
+        p0 = Vector((0, 0, 0.9 + i * 0.45))
+        p1 = p0 + Vector((math.cos(a) * 1.0, math.sin(a) * 1.0, 0.7))
+        parts.append(cyl("br", 0.07, (p1 - p0).length, loc=(p0 + p1) / 2, rot=align_rot(p1 - p0), verts=6, m=mm["barkdead"], r2=0.03))
+    wood = join(parts, name + "_wood")
+    vcolor(wood, bark_colour)
+    pads = [wood]
+    base, tip = srgb("#2F4A3E"), srgb("#8DA594")
+    for i in range(8):
+        c = Vector((R.uniform(-1.2, 1.2), R.uniform(-1.2, 1.2), R.uniform(1.6, 3.3)))
+        sz = R.uniform(0.65, 1.1)
+        b = sphere("pad", sz, loc=c, scale=(1.2, 1.2, 0.62), segs=9, rings=6)
+        displace_noise(b, 0.28 * sz, 1.1, seed=seed * 10 + i)
+        flat(b)
+
+        def col(co, n, c=c, sz=sz):
+            t = max(0, min(1, (co.z - (c.z - sz * 0.6)) / (1.2 * sz)))
+            k = lerp(base, tip, 0.2 + 0.65 * t * max(0.2, n.z * 0.5 + 0.5))
+            if n.z < -0.3:
+                k = tuple(x * 0.55 for x in k)
+            j = 0.9 + 0.2 * R.random()
+            return tuple(x * j for x in k)
+
+        vcolor(b, col)
+        set_mat(b, mm["leaves"])
+        pads.append(b)
+    return join(pads, name)
+
+
+def sage(name, mm, seed):
+    """Low sagebrush: a mound of small grey-green clumps."""
+    R.seed(seed)
+    parts = []
+    base, tip = srgb("#55654A"), srgb("#B9C2A2")
+    for i in range(7):
+        a = R.random() * math.tau
+        r = R.uniform(0, 0.35)
+        sz = R.uniform(0.22, 0.36)
+        c = Vector((math.cos(a) * r, math.sin(a) * r, sz * 0.7 + R.uniform(0, 0.15)))
+        b = sphere("clump", sz, loc=c, scale=(1, 1, 0.85), segs=8, rings=5)
+        displace_noise(b, 0.3 * sz, 3.0, seed=seed * 7 + i)
+        flat(b)
+
+        def col(co, n, c=c, sz=sz):
+            t = max(0, min(1, co.z / 0.75))
+            k = lerp(base, tip, 0.25 + 0.6 * t * max(0.2, n.z * 0.5 + 0.5))
+            j = 0.88 + 0.24 * R.random()
+            return tuple(x * j for x in k)
+
+        vcolor(b, col)
+        set_mat(b, mm["leaves"])
+        parts.append(b)
+    return join(parts, name)
+
+
+def hoodoo(name, mm, seed, height=7.0):
+    """Sandstone spire: stacked, pinched drums with a hard caprock on top."""
+    R.seed(seed)
+    secs = []
+    n_around = 14
+    rings = 16
+    for i in range(rings + 1):
+        t = i / rings
+        z = t * height
+        # pinched waists between softer layers, wide base, narrow neck under the cap
+        r = 1.5 * (1 - t) ** 0.7 + 0.55
+        r *= 1 - 0.18 * math.sin(t * math.pi * 3.2 + seed) ** 2
+        if t > 0.86:
+            r *= 0.75
+        ring = []
+        for k in range(n_around):
+            a = math.tau * k / n_around
+            w = r * (0.9 + 0.2 * noise.noise(Vector((math.cos(a) * 2, math.sin(a) * 2, z * 0.6 + seed))))
+            ring.append(Vector((math.cos(a) * w, math.sin(a) * w * 0.85, z)))
+        secs.append(ring)
+    body = loft(name + "_b", secs, m=mm["sand"])
+    displace_noise(body, 0.12, 1.6, seed=seed)
+    flat(body)
+    bands = [srgb("#A9502C"), srgb("#C9743F"), srgb("#E0A36B"), srgb("#B8603A"), srgb("#D98E58")]
+
+    def col(co, n):
+        b = bands[int((co.z * 1.3 + noise.noise(co * 0.8) * 0.6) % len(bands))]
+        k = 0.85 + 0.25 * noise.noise(co * 2.3)
+        if co.z < 0.6:
+            k *= 0.75
+        if n.z < -0.4:
+            k *= 0.7
+        return tuple(x * k for x in b)
+
+    vcolor(body, col)
+    cap = sphere("cap", 1.0, loc=(0.1, 0, height + 0.25), scale=(1.25, 1.05, 0.42), segs=12, rings=6)
+    displace_noise(cap, 0.22, 1.2, seed=seed + 3)
+    flat(cap)
+    capc = srgb("#7C5640")
+    vcolor(cap, lambda co, n: tuple(x * (0.8 + 0.3 * noise.noise(co * 2)) for x in capc))
+    set_mat(cap, mm["sand"])
+    o = join([body, cap], name)
+    zmin = min(v.co.z for v in o.data.vertices)
+    o.data.transform(Matrix.Translation((0, 0, -zmin - 0.3)))
+    return o
+
+
 def main(out):
     reset()
     mm = M()
@@ -471,6 +586,18 @@ def main(out):
         gate("Gate", mm),
         stake("Stake", mm),
         start_hut("StartHut", mm),
+        # snowbound pines (Frostline)
+        pine("PineSnowA", 12.0, 3.2, 8, mm, 1, dark_green, snow=1.0),
+        pine("PineSnowB", 8.5, 2.6, 6, mm, 2, (srgb("#1E3322"), srgb("#5A7448")), trunk_r=0.18, snow=1.0),
+        pine("PineSnowC", 17.0, 3.0, 10, mm, 3, blue_green, trunk_r=0.28, snow=0.8),
+        # autumn birch (Ambergrove)
+        birch("BirchGold", mm, 6, leaves=("#9A6A12", "#F0C445")),
+        birch("BirchRed", mm, 8, leaves=("#7E2A14", "#E0702C"), clumps=8),
+        # desert (Redrock)
+        juniper("Juniper", mm, 3),
+        sage("Sage", mm, 2),
+        hoodoo("Hoodoo", mm, 1, height=7.5),
+        hoodoo("HoodooB", mm, 4, height=11.0),
     ]
     # line them up for previewing; the game ignores object positions
     for i, o in enumerate(items):
@@ -478,7 +605,10 @@ def main(out):
     # distance LODs: same silhouette, fewer triangles (the game swaps by range)
     lods = {"PineA": (0.42, 0.24, 0.09), "PineB": (0.42, 0.24, 0.09), "PineC": (0.42, 0.24, 0.09),
             "PineDead": (0.45, 0.2, 0.1), "Birch": (0.4, 0.22, 0.09), "RockA": (0.5,), "RockB": (0.5,),
-            "RockC": (0.5,), "Log": (0.45,), "Stump": (0.45,)}
+            "RockC": (0.5,), "Log": (0.45,), "Stump": (0.45,),
+            "PineSnowA": (0.42, 0.24, 0.09), "PineSnowB": (0.42, 0.24, 0.09), "PineSnowC": (0.42, 0.24, 0.09),
+            "BirchGold": (0.4, 0.22, 0.09), "BirchRed": (0.4, 0.22, 0.09), "Juniper": (0.45, 0.24, 0.1),
+            "Hoodoo": (0.45,), "HoodooB": (0.45,)}
     for name, ratios in lods.items():
         src = bpy.data.objects[name]
         for i, ratio in enumerate(ratios, 1):

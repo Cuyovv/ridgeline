@@ -69,6 +69,12 @@ export class Dust {
     this.col[i * 3 + 2] = b;
   }
 
+  // dust off the dirt, spray off the verge (snow on Frostline)
+  setColors(dust, spray) {
+    this.dust = dust;
+    this.spray = spray;
+  }
+
   // continuous roost behind the rear wheel
   trail(dt, phys) {
     if (!phys.grounded || phys.bailed) return;
@@ -84,7 +90,7 @@ export class Dust {
       const x = phys.pos.x - fx * 0.85 + j() * 0.3;
       const z = phys.pos.z - fz * 0.85 + j() * 0.3;
       const k = 0.5 + Math.random() * 0.3;
-      const c = grass > 0.5 ? [0.42, 0.42, 0.3] : [0.62, 0.5, 0.38];
+      const c = grass > 0.5 ? this.spray || [0.42, 0.42, 0.3] : this.dust || [0.62, 0.5, 0.38];
       this.emit(x, phys.pos.y + 0.12, z, phys.vel.x * 0.25 + j() * 2, 0.6 + Math.random() * 1.4, phys.vel.z * 0.25 + j() * 2,
         0.5 + Math.random() * 0.6, 0.9 + Math.random() * 0.9, c[0] * k * 1.6, c[1] * k * 1.6, c[2] * k * 1.6);
     }
@@ -94,9 +100,10 @@ export class Dust {
     for (let i = 0; i < n; i++) {
       const a = Math.random() * Math.PI * 2;
       const s = power * (0.4 + Math.random());
-      const k = 0.85 + Math.random() * 0.25;
+      const k = (0.85 + Math.random() * 0.25) * 1.5;
+      const c = this.dust || [0.62, 0.5, 0.38];
       this.emit(p.x, p.y + 0.15, p.z, Math.cos(a) * s * spread, Math.random() * power * 0.7, Math.sin(a) * s * spread,
-        0.7 + Math.random() * 0.9, 1.2 + Math.random(), 0.95 * k, 0.8 * k, 0.62 * k);
+        0.7 + Math.random() * 0.9, 1.2 + Math.random(), c[0] * k, c[1] * k, c[2] * k);
     }
   }
 

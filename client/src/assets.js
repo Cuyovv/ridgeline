@@ -4,7 +4,7 @@ import { KICKER } from './track.js';
 import { addSheen } from './matte.js';
 import { bikeById } from './bikes.js';
 
-const VCOL = new Set(['Bark', 'BarkDead', 'BirchBark', 'Needles', 'Leaves', 'Rock', 'GrassBlade', 'Wood']);
+const VCOL = new Set(['Bark', 'BarkDead', 'BirchBark', 'Needles', 'Leaves', 'Rock', 'GrassBlade', 'Wood', 'Sandstone']);
 export const wind = { value: 0 };
 
 const loader = new GLTFLoader();
@@ -82,6 +82,21 @@ export function loadBike(assets, id) {
     assets.pending.set(id, p);
   }
   return assets.pending.get(id);
+}
+
+// Each map tints a few shared materials (red sandstone, frosty grass...).
+// Only one map is on screen at a time, so the shared materials are recoloured
+// in place rather than duplicated.
+export function tintEnv(env, tint = {}) {
+  const seen = new Set();
+  env.traverse((o) => {
+    const m = o.material;
+    if (!m || seen.has(m)) return;
+    seen.add(m);
+    if (!m.userData.baseColor) m.userData.baseColor = m.color.clone();
+    m.color.copy(m.userData.baseColor);
+    if (tint[m.name]) m.color.multiply(new THREE.Color(tint[m.name]));
+  });
 }
 
 // ---------------------------------------------------------------- batching
@@ -263,8 +278,19 @@ const RANGES = {
   fern: [115],
   stake: [300],
 };
+// sandstone spires are tall enough to need the tree draw distance
 const KIND = (t) =>
-  t.startsWith('Pine') || t === 'Birch' ? 'tree' : t.startsWith('Rock') ? 'rock' : t === 'Log' || t === 'Stump' ? 'log' : t.startsWith('Grass') ? 'grass' : t === 'Fern' ? 'fern' : 'stake';
+  t.startsWith('Pine') || t.startsWith('Birch') || t === 'Juniper' || t.startsWith('Hoodoo')
+    ? 'tree'
+    : t.startsWith('Rock')
+      ? 'rock'
+      : t === 'Log' || t === 'Stump'
+        ? 'log'
+        : t.startsWith('Grass')
+          ? 'grass'
+          : t === 'Fern' || t === 'Sage'
+            ? 'fern'
+            : 'stake';
 // live ranges, scaled by the graphics tier (see quality.js)
 const quality = { range: 1, grass: 115, fog: 900, shadowNear: 64, shadows: true };
 const live = {};
@@ -340,7 +366,7 @@ export function buildProps(track, env, scene) {
         q.setFromAxisAngle(up, it.r);
         const sc = it.s;
         s.set(sc, sc * (type.startsWith('Pine') ? 0.9 + (((n + i) * 7919) % 100) / 450 : 1), sc);
-        p.set(it.x, it.y - (type.startsWith('Rock') ? 0.1 * sc : 0.02), it.z);
+        p.set(it.x, it.y - (type.startsWith('Rock') || type.startsWith('Hoodoo') ? 0.1 * sc : 0.02), it.z);
         m4.compose(p, q, s).toArray(mats, (n + i) * 16);
       });
       n += list.length;

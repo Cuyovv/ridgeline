@@ -15,6 +15,14 @@ other in real time, and races for the room's fastest time.
   | T-450X | Four-stroke enduro | Headlight, wrap guards, big tank; fastest flat out, slow to rotate |
   | VX-E | Electric MX | Battery pack and motor instead of an engine; instant torque, lower top speed |
   | EM-1 | Electric trail | Plate frame on 19" wheels; slowest on straights, most playful in the air |
+- **Four maps**, each a different mountain with its own sky, light, ground, trees and mix of features. Pick one from the menu; a new track stays on the current map:
+
+  | Map | Setting | Trail |
+  | --- | --- | --- |
+  | Pinewood | Pine and birch forest under a clear sky | The classic mix of berms, doubles and tabletops |
+  | Redrock | Desert canyon: banded sandstone, junipers, sage, hoodoos | Wide, fast, drops and big kickers |
+  | Frostline | Snowy alpine pines, slush at the trail edges | Narrow, steep and twisty with rollers |
+  | Ambergrove | Autumn birch in gold and red, low warm sun | Tight bends, lots of tabletops |
 - **Runs on modest hardware**: trees, rocks and logs ship with Blender-decimated LODs (`_LOD1`–`_LOD3`) picked per 32 m cell by distance, the terrain drops rows in the distance, only nearby props cast shadows, and the render resolution adapts to hold the frame rate. Graphics tiers (Auto picks one from the GPU and steps down if frames stay slow) go from High to Very low, which swaps shadow maps for soft contact shadows. Physics runs at a fixed 120 Hz with a sprung chassis on top, interpolated for display; remote riders are interpolated on the sender's clock
 - **Arcade physics** on an analytic height field: berms, tabletops, doubles, drops, rollers, wooden kickers, drifting, bunny hops
 - **Tricks**: backflips, frontflips, 360s, whips, superman. They chain into a Rep multiplier that you lose if you bail
